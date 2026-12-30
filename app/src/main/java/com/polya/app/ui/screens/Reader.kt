@@ -40,7 +40,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.polya.app.R
 import com.polya.app.data.*
 import com.polya.app.ui.*
-import com.polya.app.ui.theme.P
+import com.polya.app.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -53,20 +53,27 @@ private val wordsPattern=Regex("""[\p{L}\p{M}]+(?:[-'’][\p{L}\p{M}]+)*""")
     var settings by remember{mutableStateOf(false)}
     var dictionarySettings by remember{mutableStateOf(false)}
     val owner=LocalLifecycleOwner.current
-    LaunchedEffect(owner,book.id){
-        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
-            while(true){delay(30_000);vm.tickReading(30)}
-        }
-    }
-    Column(Modifier.fillMaxSize().background(P.Paper)){
-        Header(book.title,vm::back,R.drawable.ic_more,"Настройки чтения",{settings=true},true)
-        Box(Modifier.padding(horizontal=24.dp)){Rule(P.PaperLine)}
+    val palette=readerPalette(s.local.reader.theme)
+    Column(Modifier.fillMaxSize().background(palette.bg)){
+        Header(book.title,vm::back,R.drawable.ic_more,"Настройки чтения",{settings=true},palette.light)
+        Box(Modifier.padding(horizontal=24.dp)){Rule(palette.line)}
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
             val sheetMax=maxHeight*.88f
             key(book.id,s.chapter){
                 val p=s.local.positions[book.id]
                 val initial=if(p?.chapter==s.chapter) p else null
                 val list=rememberLazyListState((initial?.paragraph?:0).coerceIn(0,chapter.paragraphs.size), (initial?.offset?:0).coerceIn(0,20000))
+                LaunchedEffect(owner,list,book.id,s.chapter,s.word,settings,dictionarySettings){
+                    if(s.word==null&&!settings&&!dictionarySettings)owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+                        fun visible()=list.layoutInfo.visibleItemsInfo.filter{item->
+                            item.index in 1..chapter.paragraphs.size && minOf(item.offset+item.size,list.layoutInfo.viewportEndOffset)-maxOf(item.offset,list.layoutInfo.viewportStartOffset)>=minOf(item.size,(list.layoutInfo.viewportEndOffset-list.layoutInfo.viewportStartOffset))/2
+                        }.map{it.index-1}.toSet()
+                        while(true){
+                            val before=visible();delay(10_000)
+                            vm.tickReading(10,before.intersect(visible()).map{i->ReadingSegment("${book.id}:${s.chapter}:$i",readingUnits(chapter.paragraphs[i]))})
+                        }
+                    }
+                }
                 LaunchedEffect(list,s.chapter,book.id){
                     snapshotFlow{
                         if(!list.isScrollInProgress){
@@ -79,19 +86,19 @@ private val wordsPattern=Regex("""[\p{L}\p{M}]+(?:[-'’][\p{L}\p{M}]+)*""")
                 }
                 LazyColumn(Modifier.fillMaxSize(),state=list,contentPadding=PaddingValues(start=24.dp,end=24.dp,top=23.dp,bottom=32.dp)){
                     item(key="chapter-head"){
-                        T(chapter.title,11,true,P.PaperMuted,lineHeight=16,spacing=.75f)
-                        if(!book.imported){SpacerH(8);T("Демонстрационный фрагмент",11,false,P.PaperMuted,lineHeight=15)}
+                        T(chapter.title,11,true,palette.muted,lineHeight=16,spacing=.75f)
+                        if(!book.imported){SpacerH(8);T("Демонстрационный фрагмент",11,false,palette.muted,lineHeight=15)}
                         SpacerH(24)
                     }
                     itemsIndexed(chapter.paragraphs,key={i,_->i}){_,paragraph->
-                        ReaderParagraph(paragraph,s.fontSize,{q->vm.pickWord(q.copy(sourceTitle=book.title))},!book.imported);SpacerH(27)
+                        ReaderParagraph(paragraph,s.fontSize,{q->vm.pickWord(q.copy(sourceTitle=book.title))},!book.imported,palette,s.local.reader.spacing);SpacerH(27)
                     }
                     item(key="chapter-footer"){
-                        Rule(P.PaperLine);SpacerH(12)
+                        Rule(palette.line);SpacerH(12)
                         Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
-                            if(s.chapter>0)PButton("Предыдущая",{vm.nextChapter(-1)},Modifier.weight(1f),paper=true)
-                            if(s.chapter<s.chapters.lastIndex)PButton("Следующая",{vm.nextChapter(1)},Modifier.weight(1f),paper=true)
-                            else if(book.imported)PButton("Прочитано",{vm.finish(book)},Modifier.weight(1f),paper=true)
+                            if(s.chapter>0)PButton("Предыдущая",{vm.nextChapter(-1)},Modifier.weight(1f),paper=palette.light)
+                            if(s.chapter<s.chapters.lastIndex)PButton("Следующая",{vm.nextChapter(1)},Modifier.weight(1f),paper=palette.light)
+                            else if(book.imported)PButton("Прочитано",{vm.finish(book)},Modifier.weight(1f),paper=palette.light)
                         }
                     }
                 }
@@ -114,11 +121,7 @@ private val wordsPattern=Regex("""[\p{L}\p{M}]+(?:[-'’][\p{L}\p{M}]+)*""")
         }
     }
     if(dictionarySettings)DictionarySettingsDialog(s,vm){dictionarySettings=false}
-    if(settings)AlertDialog(onDismissRequest={settings=false},title={T("Размер текста",21,true)},
-        text={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
-            IconAction(R.drawable.ic_minus,"Меньше",{vm.changeFont(-1)});T("${s.fontSize}",24,true,P.Accent)
-            IconAction(R.drawable.ic_plus,"Больше",{vm.changeFont(1)})
-        }},confirmButton={TextButton(onClick={settings=false}){T("Готово",15,true,P.Accent)}})
+    if(settings)ReaderSettingsDialog(s,vm,true){settings=false}
 }
 @Composable
 private fun ReaderSheetVisibility(
@@ -135,7 +138,7 @@ private fun ReaderSheetVisibility(
     )
 }
 
-@Composable private fun ReaderParagraph(paragraph:String,fontSize:Int,onWord:(WordQuery)->Unit,demo:Boolean){
+@Composable private fun ReaderParagraph(paragraph:String,fontSize:Int,onWord:(WordQuery)->Unit,demo:Boolean,palette:ReaderPalette,spacing:Int){
     var layout by remember(paragraph){mutableStateOf<TextLayoutResult?>(null)}
     val currentOnWord by rememberUpdatedState(onWord)
     val ranges=remember(paragraph){wordsPattern.findAll(paragraph).toList()}
@@ -152,6 +155,6 @@ private fun ReaderSheetVisibility(
             if(offset<paragraph.length && result.getBoundingBox(offset).contains(point))
                 ranges.firstOrNull{offset in it.range}?.let{currentOnWord(wordQuery(paragraph,it.range))}
         }
-    },style=TextStyle(color=P.PaperInk,fontFamily=P.FontRead,fontSize=fontSize.sp,lineHeight=(fontSize*1.6f).sp),
+    },style=TextStyle(color=palette.ink,fontFamily=P.FontRead,fontSize=fontSize.sp,lineHeight=(fontSize*spacing/100f).sp),
         onTextLayout={layout=it})
 }

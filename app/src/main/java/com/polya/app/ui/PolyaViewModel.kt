@@ -34,8 +34,13 @@ data class AppState(
     val message:String?=null,
     val shelf:Shelf=Shelf.READING,
     val newReviews:Boolean=false,
-    val fontSize:Int=19
+    val reviewEditingId:String?=null,
+    val reviewBusy:Boolean=false,
+    val pdfPath:String="",
+    val published:List<ReviewDraft> = emptyList()
 ) {
+    val myDrafts get()=local.drafts.filter{it.scope.isBlank() || (dictionarySettings.configured&&it.scope==reviewScope(dictionarySettings))}
+    val fontSize get()=local.reader.fontSize
     val books get() = Demo.books + local.books
     val selectedBook get() = books.firstOrNull{it.id==selectedBookId} ?: Demo.books.first()
 }
@@ -70,6 +75,10 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
     fun read(book:Book,word:Word?=null){
         if(_state.value.busy)return
         if(!book.imported && book.id!="rem"){note("В демонстрации доступен только фрагмент «Три товарища». Добавь свой EPUB.");return}
+        if(book.format==BookFormat.PDF){
+            _state.update{it.copy(selectedBookId=book.id,pdfPath=repo.pdfPath(book),chapter=(it.local.positions[book.id]?.chapter?:0).coerceIn(0,book.chapterCount-1))}
+            go(Screen.PDF_READER);return
+        }
         _state.update{it.copy(selectedBookId=book.id,busy=true)}
         viewModelScope.launch {
             runCatching{repo.chapters(book)}.onSuccess { chapters ->
@@ -81,7 +90,8 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
             }.onFailure { _state.update{it.copy(busy=false)};note("Не удалось открыть книгу.") }
         }
     }
-    fun finish(book:Book){write{it.copy(finished=it.finished+book.id)};tab(Screen.LIBRARY);shelf(Shelf.FINISHED);note("Книга отмечена как прочитанная.")}
+    fun markRead(book:Book){write{it.copy(finished=it.finished+book.id,want=it.want-book.id)}}
+    fun finish(book:Book){markRead(book);tab(Screen.LIBRARY);shelf(Shelf.FINISHED);note("Книга отмечена как прочитанная.")}
     fun nextChapter(delta:Int){
         val s=_state.value;val next=(s.chapter+delta).coerceIn(0,s.chapters.lastIndex)
         if(next!=s.chapter){closeWord();savePosition(Position(next));_state.update{it.copy(chapter=next)}}
@@ -132,6 +142,7 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
     fun retryWord(){_state.value.wordQuery?.let{pickWord(it,true)}}
     fun configureDictionary(endpoint:String,token:String){
         if(_state.value.savingDictionarySettings)return
+        if(_state.value.dictionarySettings.accountId.isNotBlank()){note("Аккаунт уже подключён. Для смены подключения выйди из аккаунта.");return}
         val cleanToken=token.trim()
         val config=if(endpoint.isBlank()&&cleanToken.isBlank()) DictionarySettings() else {
             val url=validateEndpoint(endpoint)
@@ -171,13 +182,102 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
     fun sort(new:Boolean){_state.update{it.copy(newReviews=new)}}
     fun note(message:String){_state.update{it.copy(message=message)}}
     fun dismissNote(){_state.update{it.copy(message=null)}}
-    fun changeFont(delta:Int){_state.update{it.copy(fontSize=(it.fontSize+delta).coerceIn(15,27))}}
+    fun changeFont(delta:Int)=write{it.copy(reader=it.reader.copy(fontSize=(it.reader.fontSize+delta).coerceIn(14,32)))}
+    fun changeSpacing(delta:Int)=write{it.copy(reader=it.reader.copy(spacing=(it.reader.spacing+delta).coerceIn(120,200)))}
+    fun theme(theme:ReaderTheme)=write{it.copy(reader=it.reader.copy(theme=theme))}
+    fun goal(mode:GoalMode,amount:Int)=write{data->
+        val g=ReadingGoal(mode,amount.coerceIn(1,if(mode==GoalMode.MINUTES)180 else 100))
+        val date=LocalDate.now().toString()
+        data.copy(goal=g,days=if(g.achieved(data.seconds[date]?:0,data.units[date]?:0))data.days+date else data.days)
+    }
+    fun pdfPage(delta:Int){
+        val s=_state.value;val n=(s.chapter+delta).coerceIn(0,s.selectedBook.chapterCount-1)
+        if(n!=s.chapter){savePosition(Position(n,progressPermille=(n+1)*1000/s.selectedBook.chapterCount));_state.update{it.copy(chapter=n)}}
+    }
+    private val reviews=ReviewClient()
+    private val accounts=AccountClient()
+    fun authenticate(endpoint:String,email:String,password:String,register:Boolean){
+        if(_state.value.savingDictionarySettings||_state.value.reviewBusy)return
+        if(email.isBlank()||password.length<10){note("Укажи email и пароль не короче 10 символов.");return}
+        _state.update{it.copy(savingDictionarySettings=true)}
+        viewModelScope.launch{
+            try{
+                val config=accounts.signIn(endpoint,email,password,register)
+                repo.dictionaryConfig.save(config)
+                _state.update{it.copy(dictionarySettings=config,published=emptyList())}
+                note(if(register)"Аккаунт создан." else "Ты вошёл в аккаунт.")
+                refreshReviews()
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){note(e.message?:"Не удалось войти.")}
+            finally{_state.update{it.copy(savingDictionarySettings=false)}}
+        }
+    }
+    fun logout(){
+        val s=_state.value
+        if(s.savingDictionarySettings||s.reviewBusy)return
+        _state.update{it.copy(savingDictionarySettings=true)}
+        viewModelScope.launch{
+            try{
+                if(s.dictionarySettings.accountId.isNotBlank())accounts.logout(s.dictionarySettings)
+                val cleared=DictionarySettings(endpoint=s.dictionarySettings.endpoint)
+                repo.dictionaryConfig.save(cleared);_state.update{it.copy(dictionarySettings=cleared,published=emptyList(),reviewEditingId=null)}
+                note("Ты вышел из аккаунта.")
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){note(e.message?:"Не удалось выйти, попробуй снова.")}
+            finally{_state.update{it.copy(savingDictionarySettings=false)}}
+        }
+    }
+    fun startReview(book:Book){
+        if(book.id !in _state.value.local.finished){note("Сначала отметь книгу прочитанной.");return}
+        val d=_state.value.myDrafts.firstOrNull{it.bookId==book.id}
+        if(d?.status==ReviewStatus.APPROVED){go(Screen.DRAFTS);return}
+        _state.update{it.copy(selectedBookId=book.id,reviewEditingId=d?.id)}
+        go(Screen.EDITOR)
+    }
+    fun refreshReviews(){
+        val s=_state.value;if(s.dictionarySettings.accountId.isBlank()||s.reviewBusy)return
+        _state.update{it.copy(reviewBusy=true)}
+        viewModelScope.launch{
+            try{
+                val remote=reviews.mine(s.dictionarySettings)
+                val published=reviews.published(s.dictionarySettings)
+                val ids=remote.map{it.id}.toSet()
+                if(_state.value.dictionarySettings==s.dictionarySettings){
+                    write{data->data.copy(drafts=(remote+data.drafts.filter{it.id !in ids}).sortedByDescending{it.timestamp})}
+                    _state.update{it.copy(published=published)}
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){note(e.message?:"Не удалось обновить статусы.")}
+            finally{_state.update{it.copy(reviewBusy=false)}}
+        }
+    }
     fun submit(rating:Int,title:String,body:String,spoilers:Boolean){
+        val s=_state.value;val book=s.selectedBook
+        if(s.reviewBusy)return
+        if(book.id !in s.local.finished){note("Сначала отметь книгу прочитанной.");return}
         if(title.isBlank()||body.isBlank()){note("Добавь заголовок и текст рецензии.");return}
-        val draft=ReviewDraft(_state.value.selectedBookId,rating.coerceIn(0,100),title.trim(),body.trim(),spoilers)
-        write{it.copy(drafts=(listOf(draft)+it.drafts).take(100))}
-        note("Рецензия сохранена локально. Отправка появится после подключения сервера.")
-        go(Screen.DRAFTS)
+        val old=s.myDrafts.firstOrNull{it.bookId==book.id}
+        if(old?.status==ReviewStatus.APPROVED){note("Опубликованную рецензию изменить нельзя.");return}
+        val config=s.dictionarySettings
+        if(old!=null&&old.scope.isNotBlank()&&(!config.configured||old.scope!=reviewScope(config))){
+            note("Для изменения подключи тот же сервер и код доступа.");return
+        }
+        val draft=(old?:ReviewDraft(book.id,rating,title,body,spoilers)).copy(rating=rating.coerceIn(0,100),title=title.trim(),body=body.trim(),spoilers=spoilers,bookTitle=book.title,bookAuthor=book.author,timestamp=System.currentTimeMillis())
+        fun store(d:ReviewDraft)=write{it.copy(drafts=listOf(d)+it.drafts.filter{r->r.id!=d.id})}
+        if(config.accountId.isBlank()){store(draft);note("Черновик сохранён. Подключи сервер для отправки.");go(Screen.DRAFTS);return}
+        // Store a stable ID before the first network attempt, so retries cannot create duplicates.
+        if(old==null||old.status==ReviewStatus.DRAFT){
+            store(draft.copy(scope=reviewScope(config)));_state.update{it.copy(reviewEditingId=draft.id)}
+        }
+        _state.update{it.copy(reviewBusy=true)}
+        viewModelScope.launch{
+            try{
+                val result=reviews.submit(config,draft)
+                store(result);note("Рецензия на модерации.");go(Screen.DRAFTS)
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){note(e.message?:"Не удалось отправить. Проверь подключение.")}
+            finally{_state.update{it.copy(reviewBusy=false)}}
+        }
     }
     fun import(uri:Uri){
         if(_state.value.busy)return
@@ -186,14 +286,19 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
             runCatching{repo.importEpub(uri)}.onSuccess { book ->
                 write{it.copy(books=it.books+book)};_state.update{it.copy(busy=false,shelf=Shelf.READING)}
                 tab(Screen.LIBRARY);note("Книга добавлена.")
-            }.onFailure { e -> _state.update{it.copy(busy=false)};note(e.message?.take(160) ?: "Не удалось импортировать EPUB.") }
+            }.onFailure { e -> _state.update{it.copy(busy=false)};note(e.message?.take(160) ?: "Не удалось импортировать книгу.") }
         }
     }
-    fun tickReading(seconds:Int){
+    fun tickReading(seconds:Int,segments:List<ReadingSegment> = emptyList()){
+        if(_state.value.screen !in setOf(Screen.READER,Screen.PDF_READER)||_state.value.word!=null||!_state.value.selectedBook.imported)return
         val date=LocalDate.now().toString()
         write { data ->
             val duration=(data.seconds[date] ?: 0)+seconds
-            data.copy(seconds=data.seconds+(date to duration),days=if(duration>=60)data.days+date else data.days)
+            val seen=if(data.segmentDate==date)data.segments else emptySet()
+            val fresh=segments.distinctBy{it.id}.filter{it.id !in seen}
+            val units=(data.units[date]?:0)+fresh.sumOf{it.units}
+            data.copy(seconds=data.seconds+(date to duration),units=data.units+(date to units),
+                segmentDate=date,segments=seen+fresh.map{it.id},days=if(data.goal.achieved(duration,units))data.days+date else data.days)
         }
     }
     private fun toggle(set:Set<String>,value:String)= if(value in set)set-value else set+value

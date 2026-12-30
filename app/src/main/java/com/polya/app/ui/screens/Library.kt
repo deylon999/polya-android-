@@ -33,10 +33,10 @@ import com.polya.app.ui.theme.P
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(start=24.dp,end=24.dp,top=6.dp,bottom=18.dp)){
             item(key="upload"){
                 Row(Modifier.fillMaxWidth().height(73.dp).clip(RoundedCornerShape(14.dp)).border(1.dp,P.Line,RoundedCornerShape(14.dp))
-                    .clickable(enabled=!s.busy){launcher.launch(arrayOf("application/epub+zip","application/octet-stream"))}
+                    .clickable(enabled=!s.busy){launcher.launch(arrayOf("*/*"))}
                     .padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
                     Box(Modifier.size(45.dp).clip(RoundedCornerShape(11.dp)).background(P.Accent),contentAlignment=Alignment.Center){Glyph(R.drawable.ic_plus,null,25,P.Inverse)}
-                    SpacerW(13);Column(Modifier.weight(1f)){T(if(s.busy)"Открываем книгу…" else "Добавить книгу",17,true,lineHeight=23);T("EPUB",13,false,P.Muted,lineHeight=19)}
+                    SpacerW(13);Column(Modifier.weight(1f)){T(if(s.busy)"Открываем книгу…" else "Добавить книгу",17,true,lineHeight=23);T("EPUB, FB2, PDF",13,false,P.Muted,lineHeight=19)}
                     Glyph(R.drawable.ic_right,null,19,P.Muted)
                 };SpacerH(18);Tabs(listOf("Читаю","Хочу прочитать","Прочитал"),s.shelf.ordinal,{vm.shelf(Shelf.entries[it])},20);SpacerH(8)
             }
@@ -51,7 +51,7 @@ import com.polya.app.ui.theme.P
                         if(s.shelf==Shelf.READING){
                             val chapter=(s.local.positions[book.id]?.chapter?:0)+1
                             val progress=(s.local.positions[book.id]?.progressPermille?:0)/1000f
-                            T(if(book.imported)"${(progress*100).toInt()}% · глава $chapter" else "38% · 142 из 374 стр.",13,true,P.Accent,lineHeight=18)
+                            T(if(book.imported)"${(progress*100).toInt()}% · ${if(book.format==BookFormat.PDF)"стр." else "глава"} $chapter" else "38% · 142 из 374 стр.",13,true,P.Accent,lineHeight=18)
                             SpacerH(5);Progress(if(book.imported)progress else .38f);SpacerH(13)
                             PButton("Продолжить",{vm.read(book)},Modifier.fillMaxWidth(),43)
                         }else PButton("Открыть книгу",{vm.detail(book)},Modifier.fillMaxWidth(),43,secondary=true)

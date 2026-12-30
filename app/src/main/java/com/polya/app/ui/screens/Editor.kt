@@ -42,12 +42,14 @@ import kotlin.math.roundToInt
 }
 @Composable fun Editor(s:AppState,vm:PolyaViewModel){
     val book=s.selectedBook
-    var score by rememberSaveable(book.id){mutableIntStateOf(92)}
-    var title by rememberSaveable(book.id){mutableStateOf("")}
-    var body by rememberSaveable(book.id){mutableStateOf("")}
-    var spoiler by rememberSaveable(book.id){mutableStateOf(false)}
+    val draft=s.myDrafts.firstOrNull{it.id==s.reviewEditingId}
+    var score by rememberSaveable(book.id){mutableIntStateOf(draft?.rating?:50)}
+    var title by rememberSaveable(book.id){mutableStateOf(draft?.title?:"")}
+    var body by rememberSaveable(book.id){mutableStateOf(draft?.body?:"")}
+    var spoiler by rememberSaveable(book.id){mutableStateOf(draft?.spoilers?:false)}
+    val locked=draft?.status==ReviewStatus.APPROVED
     Column(Modifier.fillMaxSize()){
-        Header("Новая рецензия",vm::back)
+        Header(if(draft==null)"Новая рецензия" else "Редактирование",vm::back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=24.dp)){
             SpacerH(10)
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(P.Surface).padding(10.dp),verticalAlignment=Alignment.CenterVertically){
@@ -80,8 +82,8 @@ import kotlin.math.roundToInt
             };SpacerH(8)
         }
         Column(Modifier.padding(horizontal=24.dp,vertical=12.dp),horizontalAlignment=Alignment.CenterHorizontally){
-            PButton("Отправить на модерацию",{vm.submit(score,title,body,spoiler)},Modifier.fillMaxWidth(),height=53)
-            SpacerH(7);T("Пока рецензия сохраняется локально.",12,false,P.Muted,lineHeight=17)
+            PButton(if(locked)"Опубликовано" else if(s.reviewBusy)"Отправка…" else if(s.dictionarySettings.accountId.isBlank())"Сохранить черновик" else "Отправить на модерацию",{vm.submit(score,title,body,spoiler)},Modifier.fillMaxWidth(),height=53,enabled=!locked&&!s.reviewBusy)
+            SpacerH(7);T("После публикации оценку изменить нельзя.",12,false,P.Muted,lineHeight=17)
         }
     }
 }
@@ -92,23 +94,31 @@ import kotlin.math.roundToInt
             Row(verticalAlignment=Alignment.CenterVertically){
                 Avatar("ДС",64);SpacerW(14);Column{T("Мой профиль",23,true);T("Локальная версия",14,false,P.Muted)}
             };SpacerH(26);Rule();SpacerH(20)
-            PButton("Мои рецензии · ${s.local.drafts.size}",{vm.go(Screen.DRAFTS)},Modifier.fillMaxWidth(),secondary=true)
+            PButton("Мои рецензии · ${s.myDrafts.count{it.status==ReviewStatus.PENDING}} на проверке",{vm.go(Screen.DRAFTS)},Modifier.fillMaxWidth(),secondary=true)
             SpacerH(12);PButton("Мой словарь",{vm.go(Screen.WORDS)},Modifier.fillMaxWidth(),secondary=true)
-            SpacerH(24);T("Данные сохраняются на этом устройстве. Серверные функции и демонстрационные данные будут заменены на реальные в следующем этапе.",14,false,P.Muted,lineHeight=21)
+            SpacerH(12);PButton("Настройки чтения",{vm.go(Screen.SETTINGS)},Modifier.fillMaxWidth(),secondary=true)
+            SpacerH(12);PButton("Аккаунт",{vm.go(Screen.ACCOUNT)},Modifier.fillMaxWidth(),secondary=true)
         }
     }
 }
 @Composable fun Drafts(s:AppState,vm:PolyaViewModel){
+    LaunchedEffect(s.dictionarySettings){vm.refreshReviews()}
     Column(Modifier.fillMaxSize()){
-        Header("Мои рецензии",vm::back)
+        Header("Мои рецензии",vm::back,R.drawable.ic_more,"Обновить статус",{vm.refreshReviews()})
+        Column(Modifier.padding(horizontal=24.dp)){
+            PButton(if(s.dictionarySettings.accountId.isNotBlank())"Обновить статус" else "Подключить аккаунт",{if(s.dictionarySettings.accountId.isNotBlank())vm.refreshReviews() else vm.go(Screen.ACCOUNT)},Modifier.fillMaxWidth(),secondary=true,enabled=!s.reviewBusy)
+        }
         androidx.compose.foundation.lazy.LazyColumn(contentPadding=PaddingValues(24.dp)){
-            if(s.local.drafts.isEmpty())item { Empty("У тебя ещё нет рецензий.") }
-            items(s.local.drafts.size){i ->
-                val d=s.local.drafts[i];val book=s.books.firstOrNull{it.id==d.bookId}
-                T(book?.title ?: "Книга",14,false,P.Muted);SpacerH(8)
+            if(s.myDrafts.isEmpty())item { Empty("У тебя ещё нет рецензий.") }
+            items(s.myDrafts.size){i ->
+                val d=s.myDrafts[i];val book=s.books.firstOrNull{it.id==d.bookId}
+                T(book?.title ?: d.bookTitle.ifBlank{"Книга"},14,false,P.Muted);SpacerH(8)
                 Row(verticalAlignment=Alignment.CenterVertically){T(d.title,19,true,modifier=Modifier.weight(1f));T(formatRating(d.rating),27,true,P.Accent)}
                 SpacerH(9);T(d.body,15,false,P.Muted,lineHeight=22)
-                SpacerH(10);T("Локальный черновик · не отправлен",12,true,P.Accent)
+                SpacerH(10);T(d.status.label,13,true,P.Accent)
+                if(d.reason.isNotBlank()){SpacerH(5);T(d.reason,13,false,P.Muted)}
+                if(d.status==ReviewStatus.APPROVED){SpacerH(5);T("Оценка зафиксирована",12,false,P.Muted)}
+                else if(book!=null){SpacerH(10);PButton("Редактировать",{vm.startReview(book)},Modifier.fillMaxWidth(),secondary=true,enabled=!s.reviewBusy)}
                 SpacerH(19);Rule();SpacerH(19)
             }
         }

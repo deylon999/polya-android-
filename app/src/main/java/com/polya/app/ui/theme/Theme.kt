@@ -21,3 +21,10 @@ object P {
 private val Colors=darkColorScheme(primary=P.Accent,onPrimary=P.Inverse,background=P.Bg,onBackground=P.Text,
     surface=P.Surface,onSurface=P.Text,secondary=P.Raised,onSecondary=P.Text,outline=P.Line,onSurfaceVariant=P.Muted)
 @Composable fun PolyaTheme(content:@Composable ()->Unit){ MaterialTheme(colorScheme=Colors,content=content) }
+
+data class ReaderPalette(val bg:Color,val ink:Color,val muted:Color,val line:Color,val light:Boolean)
+fun readerPalette(theme:com.polya.app.data.ReaderTheme)=when(theme){
+    com.polya.app.data.ReaderTheme.LIGHT -> ReaderPalette(P.Paper,P.PaperInk,P.PaperMuted,P.PaperLine,true)
+    com.polya.app.data.ReaderTheme.SEPIA -> ReaderPalette(Color(0xFFF0E3CA),Color(0xFF3B3027),Color(0xFF75634F),Color(0xFFD6C7AB),true)
+    com.polya.app.data.ReaderTheme.DARK -> ReaderPalette(Color(0xFF111315),Color(0xFFE5E4E0),P.Muted,P.Line,false)
+}

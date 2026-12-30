@@ -25,7 +25,7 @@ import javax.crypto.spec.GCMParameterSpec
 data class WordQuery(val raw: String, val sentence: String = "", val sourceTitle: String? = null) {
     val cacheKey: String get() = stableHash(raw.trim().lowercase(Locale.ROOT) + "\u0000" + sentence.trim())
 }
-data class DictionarySettings(val endpoint: String = "", val token: String = "") {
+data class DictionarySettings(val endpoint: String = "", val token: String = "", val accountId:String="", val email:String="") {
     val configured: Boolean get() = endpoint.isNotBlank() && token.isNotBlank()
 }
 enum class WordStatus { READY, LOADING, ERROR }
@@ -151,7 +151,7 @@ class DictionaryConfigStore(context: Context) {
                 String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
             }
         }.getOrDefault("")
-        DictionarySettings(endpoint, token)
+        DictionarySettings(endpoint, token,prefs.getString("accountId","").orEmpty(),prefs.getString("email","").orEmpty())
     }
     suspend fun save(settings: DictionarySettings) = withContext(Dispatchers.IO) {
         val encrypted = if (settings.token.isEmpty()) "" else {
@@ -159,7 +159,7 @@ class DictionaryConfigStore(context: Context) {
             Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
                 Base64.encodeToString(cipher.doFinal(settings.token.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
         }
-        check(prefs.edit().putString("endpoint",settings.endpoint).putString("token",encrypted).commit()) { "Не удалось сохранить подключение." }
+        check(prefs.edit().putString("endpoint",settings.endpoint).putString("token",encrypted).putString("accountId",settings.accountId).putString("email",settings.email).commit()) { "Не удалось сохранить подключение." }
     }
 }
 

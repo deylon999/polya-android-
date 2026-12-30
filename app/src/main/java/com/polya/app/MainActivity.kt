@@ -35,7 +35,9 @@ class MainActivity:ComponentActivity(){
                 val s by vm.state.collectAsStateWithLifecycle()
                 val snackbar=remember{SnackbarHostState()}
                 val holder=rememberSaveableStateHolder()
-                val light=s.screen==Screen.READER || s.screen==Screen.WORD_DETAIL
+                val reading=s.screen in setOf(Screen.READER,Screen.PDF_READER)
+                val palette=readerPalette(s.local.reader.theme)
+                val light=(reading&&palette.light)||s.screen==Screen.WORD_DETAIL
                 SideEffect{
                     WindowCompat.getInsetsController(window,window.decorView).apply{
                         isAppearanceLightStatusBars=light
@@ -46,7 +48,7 @@ class MainActivity:ComponentActivity(){
                 LaunchedEffect(s.message){
                     s.message?.let{snackbar.showSnackbar(it);if(vm.state.value.message==it)vm.dismissNote()}
                 }
-                Box(Modifier.fillMaxSize().background(if(light)P.Paper else P.Bg)
+                Box(Modifier.fillMaxSize().background(if(reading)palette.bg else if(light)P.Paper else P.Bg)
                     .statusBarsPadding().navigationBarsPadding().imePadding()){
                     if(!s.ready)Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=P.Accent,modifier=Modifier.size(30.dp))}
                     else holder.SaveableStateProvider(s.screen.name){
@@ -62,6 +64,9 @@ class MainActivity:ComponentActivity(){
                             Screen.WORD_DETAIL -> SavedWordDetail(s,vm)
                             Screen.PROFILE -> Profile(s,vm)
                             Screen.DRAFTS -> Drafts(s,vm)
+                            Screen.SETTINGS -> Settings(s,vm)
+                            Screen.PDF_READER -> PdfReader(s,vm)
+                            Screen.ACCOUNT -> AccountScreen(s,vm)
                         }
                     }
                     SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(12.dp))

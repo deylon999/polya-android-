@@ -7,6 +7,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -22,6 +26,8 @@ import com.polya.app.ui.theme.P
 
 @Composable fun Detail(s:AppState,vm:PolyaViewModel){
     val book=s.selectedBook
+    var confirm by remember{mutableStateOf(false)}
+    val myReview=s.myDrafts.firstOrNull{it.bookId==book.id}
     Column(Modifier.fillMaxSize()){
         Header("Книга",vm::back,R.drawable.ic_bookmark,"Сохранить книгу",{vm.want(book)})
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(start=24.dp,end=24.dp,top=14.dp,bottom=18.dp)){
@@ -49,17 +55,33 @@ import com.polya.app.ui.theme.P
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
                     PButton(if(book.id=="rem")"Продолжить" else "Читать",{vm.read(book)},Modifier.weight(1f))
-                    PButton("Оценить",{vm.go(Screen.EDITOR)},Modifier.weight(1f),secondary=true)
+                    PButton(if(myReview!=null)"Моя рецензия" else "Оценить",{if(book.id in s.local.finished)vm.startReview(book) else confirm=true},Modifier.weight(1f),secondary=true)
                 }
+                SpacerH(10)
+                if(book.id !in s.local.finished)PButton("Отметить прочитанной",{confirm=true},Modifier.fillMaxWidth(),secondary=true)
+                else T("Прочитано",13,true,P.Accent)
+                if(myReview!=null){SpacerH(6);T(myReview.status.label,13,true,P.Accent)}
                 SpacerH(24);Section("О книге");SpacerH(8);T(book.description,15,false,P.Muted,lineHeight=22)
                 SpacerH(19);Rule()
             }
-            item(key="reviewhead"){SpacerH(13);Section("Рецензии · ${book.reviewCount}","Все"){vm.tab(Screen.REVIEWS)};SpacerH(10)}
+            item(key="reviewhead"){SpacerH(13);Section("Рецензии · ${s.published.count{it.bookId==book.id}}","Все"){vm.tab(Screen.REVIEWS)};SpacerH(10)}
+            items(s.published.filter{it.bookId==book.id},key={"book-review-"+it.id}){r->
+                Row(verticalAlignment=Alignment.CenterVertically){T(r.title,17,true,modifier=Modifier.weight(1f));T(formatRating(r.rating),26,true,P.Accent)}
+                SpacerH(8)
+                if(r.spoilers){var reveal by rememberSaveable(r.id){mutableStateOf(false)}
+                    if(reveal)T(r.body,14,false,P.Muted,lineHeight=21) else PButton("Показать спойлер",{reveal=true},Modifier.fillMaxWidth(),secondary=true)
+                }else T(r.body,14,false,P.Muted,lineHeight=21)
+                SpacerH(14);Rule();SpacerH(12)
+            }
             val review=Demo.reviews.filter{it.bookId==book.id}.maxByOrNull{it.rating}
             if(review!=null) item(key=review.id){ReviewAuthor(review,true);SpacerH(11);T(review.title,17,true,lineHeight=23);SpacerH(6);T(review.body,14,false,P.Muted,lineHeight=21);SpacerH(11);ReviewActions(review,s,vm)}
-            else item(key="empty"){Empty("Пока нет рецензий.")}
+            else if(s.published.none{it.bookId==book.id})item(key="empty"){Empty("Пока нет рецензий.")}
         }
     }
+    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={T("Книга прочитана?",20,true)},
+        text={T("Можно отметить и книгу, прочитанную на бумаге или в другом приложении.",15,false,P.Muted)},
+        confirmButton={TextButton(onClick={confirm=false;vm.markRead(book);vm.startReview(book)}){T("Да, прочитал",15,true,P.Accent)}},
+        dismissButton={TextButton(onClick={confirm=false}){T("Отмена",15,false,P.Muted)}})
 }
 @Composable fun ReviewAuthor(review:Review,showScore:Boolean=false){
     Row(verticalAlignment=Alignment.CenterVertically){
@@ -84,12 +106,25 @@ import com.polya.app.ui.theme.P
     }
 }
 @Composable fun Reviews(s:AppState,vm:PolyaViewModel){
+    LaunchedEffect(s.dictionarySettings){vm.refreshReviews()}
     val reviews=if(s.newReviews)Demo.reviews.sortedBy{it.ageHours} else Demo.reviews.sortedByDescending{it.likes}
     Column(Modifier.fillMaxSize()){
         Header("Рецензии",action=R.drawable.ic_search,actionLabel="Поиск",onAction={vm.tab(Screen.SEARCH)})
+        Box(Modifier.padding(horizontal=24.dp)){PButton("Мои рецензии",{vm.go(Screen.DRAFTS)},Modifier.fillMaxWidth(),secondary=true)}
+        SpacerH(10)
         Box(Modifier.padding(horizontal=24.dp)){Tabs(listOf("Популярные","Новые"),if(s.newReviews)1 else 0,{vm.sort(it==1)})}
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(start=24.dp,end=24.dp,top=12.dp,bottom=12.dp)){
-            items(reviews,key={it.id}){review->
+            items(s.published,key={"published-"+it.id}){review->
+                T(review.bookTitle,14,true,P.Muted);SpacerH(8)
+                Row(verticalAlignment=Alignment.CenterVertically){T(review.title,19,true,modifier=Modifier.weight(1f));T(formatRating(review.rating),30,true,P.Accent)}
+                SpacerH(7)
+                if(review.spoilers){var reveal by rememberSaveable(review.id){mutableStateOf(false)}
+                    if(reveal)T(review.body,15,false,P.Muted,lineHeight=22) else PButton("Показать спойлер",{reveal=true},Modifier.fillMaxWidth(),secondary=true)
+                }else T(review.body,15,false,P.Muted,lineHeight=22)
+                SpacerH(16);Rule();SpacerH(16)
+            }
+            if(s.published.isEmpty())item{T("Пример ленты",13,false,P.Muted);SpacerH(10)}
+            items(if(s.published.isEmpty())reviews else emptyList(),key={it.id}){review->
                 val book=Demo.books.first{it.id==review.bookId}
                 ReviewAuthor(review);SpacerH(12)
                 Row(Modifier.fillMaxWidth().clickable{vm.detail(book)},verticalAlignment=Alignment.CenterVertically){

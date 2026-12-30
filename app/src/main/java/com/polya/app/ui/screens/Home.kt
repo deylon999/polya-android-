@@ -25,7 +25,7 @@ import java.time.LocalDate
             Avatar("ДС",38,{vm.go(Screen.PROFILE)})
         }
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=12.dp)){
-            item(key="streak"){Streak(s);SpacerH(18);Rule()}
+            item(key="streak"){Streak(s,vm);SpacerH(18);Rule()}
             item(key="continue"){
                 SpacerH(18);Section("Продолжить чтение");SpacerH(12)
                 val book=s.local.books.firstOrNull{it.id in s.local.positions && it.id !in s.local.finished} ?: Demo.books.first()
@@ -66,13 +66,16 @@ import java.time.LocalDate
         PolyaNav(Screen.HOME,vm::tab)
     }
 }
-@Composable private fun Streak(s:AppState){
+@Composable private fun Streak(s:AppState,vm:PolyaViewModel){
     val today=LocalDate.now();val days=s.local.days;val min=(s.local.seconds[today.toString()]?:0)/60
-    Row(Modifier.fillMaxWidth().padding(top=3.dp,bottom=11.dp),verticalAlignment=Alignment.CenterVertically){
+    val goal=s.local.goal;val v=if(goal.mode==GoalMode.MINUTES)min else (s.local.units[today.toString()]?:0)/250
+    val label=if(goal.mode==GoalMode.MINUTES)"мин" else "стр."
+    Row(Modifier.fillMaxWidth().clickable{vm.go(Screen.SETTINGS)}.padding(top=3.dp,bottom=11.dp),verticalAlignment=Alignment.CenterVertically){
         T(streakLength(days,today).toString(),38,true,P.Accent,lineHeight=44,spacing=-2f)
         SpacerW(8);T("дней подряд",17,true,lineHeight=24)
-        Spacer(Modifier.weight(1f));T("Сегодня $min мин",13,false,P.Muted,lineHeight=19,maxLines=1)
+        Spacer(Modifier.weight(1f));T("$v/${goal.amount} $label",13,false,P.Muted,lineHeight=19,maxLines=1)
     }
+    Progress((v.toFloat()/goal.amount).coerceIn(0f,1f));SpacerH(12)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
         val labels=listOf("Пн","Вт","Ср","Чт","Пт","Сб","Вс")
         (6 downTo 0).forEach { offset ->

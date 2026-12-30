@@ -22,6 +22,7 @@ data class Book(
     val description: String = "",
     val imported: Boolean = false,
     val chapterCount: Int = 0,
+    val format: BookFormat = BookFormat.EPUB,
 )
 @Immutable
 data class Review(val id: String, val bookId: String, val user: String, val initials: String,
@@ -39,9 +40,24 @@ data class Chapter(val title: String, val paragraphs: List<String>)
 data class Position(val chapter: Int = 0, val paragraph: Int = 0, val offset: Int = 0, val progressPermille: Int = 0)
 @Immutable
 data class ReviewDraft(val bookId: String, val rating: Int, val title: String, val body: String,
-                       val spoilers: Boolean, val timestamp: Long = System.currentTimeMillis())
+                       val spoilers: Boolean, val timestamp: Long = System.currentTimeMillis(),
+                       val id:String = java.util.UUID.randomUUID().toString(), val status:ReviewStatus=ReviewStatus.DRAFT,
+                       val revision:Int=0, val reason:String="", val scope:String="",
+                       val bookTitle:String="", val bookAuthor:String="")
+enum class ReviewStatus(val label:String) { DRAFT("Черновик"), PENDING("На модерации"), APPROVED("Опубликовано"), REJECTED("Отклонено") }
+enum class BookFormat { EPUB, FB2, PDF }
+enum class ReaderTheme(val label:String) { LIGHT("Светлая"), SEPIA("Бежевая"), DARK("Тёмная") }
+data class ReaderPreferences(val theme:ReaderTheme=ReaderTheme.LIGHT,val fontSize:Int=19,val spacing:Int=160)
+enum class GoalMode { MINUTES, PAGES }
+data class ReadingGoal(val mode:GoalMode=GoalMode.MINUTES,val amount:Int=10) {
+    val target get()=amount * if(mode==GoalMode.MINUTES)60 else 250
+    fun achieved(seconds:Int,units:Int)= (if(mode==GoalMode.MINUTES)seconds else units)>=target
+}
+data class ReadingSegment(val id:String,val units:Int)
+fun readingUnits(text:String)=text.trim().split(Regex("""\s+""")).count{it.any(Char::isLetterOrDigit)}
+
 enum class Shelf { READING, WANT, FINISHED }
-enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, WORD_DETAIL, PROFILE, DRAFTS }
+enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, WORD_DETAIL, PROFILE, DRAFTS, SETTINGS, PDF_READER, ACCOUNT }
 object Demo {
     val books = listOf(
         Book("rem", "Три товарища", "Эрих Мария Ремарк", "Э. М. Ремарк", R.drawable.cover_remarque,
