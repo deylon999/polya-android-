@@ -1,0 +1,28 @@
+services:
+  database:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: polya
+      POSTGRES_USER: polya
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U polya -d polya"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  backend:
+    build: .
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://polya:${POSTGRES_PASSWORD}@database:5432/polya?sslmode=disable
+      POLYA_ADMIN_TOKEN: ${POLYA_ADMIN_TOKEN:?Set POLYA_ADMIN_TOKEN}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      POLYA_MODEL: ${POLYA_MODEL:-gpt-6.1-terra}
+    ports:
+      - "127.0.0.1:8080:8080"
+volumes:
+  pgdata:

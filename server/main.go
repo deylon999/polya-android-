@@ -60,6 +60,7 @@ const instructions = `Ты словарь для читателя. Объясн�
 lemma — одно слово в начальной форме, sense — короткое устойчивое обозначение смысла до 80 символов. meaning — 1–2 простые фразы, до 320 символов, без сложных терминов. context — объяснение РОЛИ именно этого слова в данном предложении до 360 символов, не пересказ книги. example — отдельный выдуманный бытовой пример до 300 символов.
 visual_kind — тип наглядной схемы. visual_before и visual_after — две короткие (до 70 символов каждая), конкретные связанные части одной визуальной ассоциации: ситуация → смысл или причина → результат. Для предметов: знакомая форма → назначение. Не дублируй определение, не используй метафоры сложнее самого слова. Не выдавай текст кода, HTML или ссылки.`
 func (p openAI) Explain(ctx context.Context, q lookupRequest) (definition,error) {
+ if p.key==""{return definition{},errUnavailable}
  input,_:=json.Marshal(q)
  body:=map[string]any{"model":p.model,"instructions":instructions,"input":string(input),"store":false,
   "max_output_tokens":650,"reasoning":map[string]string{"effort":"none"},
@@ -83,6 +84,7 @@ func (p openAI) Explain(ctx context.Context, q lookupRequest) (definition,error)
 type cached struct { d definition; until time.Time }
 type service struct{
  provider provider
+ postgres *postgresStore
  tokenHash [32]byte
  mu sync.Mutex
  cache map[[32]byte]cached
@@ -97,7 +99,7 @@ func problem(w http.ResponseWriter,status int,code string){respond(w,status,map[
 func (s *service) authorized(r *http.Request) bool {
  auth:=r.Header.Get("Authorization");if !strings.HasPrefix(auth,"Bearer "){return false}
  candidate:=sha256.Sum256([]byte(strings.TrimPrefix(auth,"Bearer ")))
- return subtle.ConstantTimeCompare(candidate[:],s.tokenHash[:])==1
+ return (s.postgres!=nil&&s.postgres.user(r)!="") || subtle.ConstantTimeCompare(candidate[:],s.tokenHash[:])==1
 }
 func (s *service) reserve(now time.Time) bool {
  m,d:=now.Unix()/60,now.Unix()/86400
@@ -131,18 +133,24 @@ func (s *service) explain(w http.ResponseWriter,r *http.Request){
  s.cache[key]=cached{d,now.Add(24*time.Hour)};s.mu.Unlock()
  respond(w,http.StatusOK,d)
 }
-func (s *service) routes() http.Handler{
+func (s *service) routes(reviews ...*reviewStore) http.Handler{
  mux:=http.NewServeMux();mux.HandleFunc("/v1/words/explain",s.explain)
+ if s.postgres!=nil{s.postgres.register(mux)}else if len(reviews)>0&&reviews[0]!=nil{reviews[0].register(mux,s.authorized)}
  mux.HandleFunc("/healthz",func(w http.ResponseWriter,r *http.Request){if r.Method!=http.MethodGet{problem(w,405,"method");return};respond(w,200,map[string]string{"status":"ok"})})
  return mux
 }
 func main(){
  key,token:=strings.TrimSpace(os.Getenv("OPENAI_API_KEY")),strings.TrimSpace(os.Getenv("POLYA_ACCESS_TOKEN"))
- if key==""||len(token)<24{log.Fatal("Set OPENAI_API_KEY and POLYA_ACCESS_TOKEN (at least 24 characters).")}
+ if token==""{token=randomHex(32)}else if len(token)<24{log.Fatal("POLYA_ACCESS_TOKEN must be at least 24 characters.")}
+ admin:=strings.TrimSpace(os.Getenv("POLYA_ADMIN_TOKEN"));if admin!=""&&(len(admin)<24||admin==token){log.Fatal("POLYA_ADMIN_TOKEN must be distinct and at least 24 characters.")}
  model:=os.Getenv("POLYA_MODEL");if model==""{model="gpt-6.1-terra"}
  addr:=os.Getenv("POLYA_ADDR");if addr==""{addr="127.0.0.1:8080"}
  p:=openAI{key,model,&http.Client{Timeout:22*time.Second},"https://api.openai.com/v1/responses"}
- svc:=newService(p,token);srv:=&http.Server{Addr:addr,Handler:svc.routes(),ReadHeaderTimeout:5*time.Second,ReadTimeout:8*time.Second,WriteTimeout:25*time.Second,IdleTimeout:60*time.Second,MaxHeaderBytes:8192}
+ dsn:=os.Getenv("DATABASE_URL");if dsn==""{log.Fatal("Set DATABASE_URL for PostgreSQL.")}
+ connect,cancelConnect:=context.WithTimeout(context.Background(),15*time.Second)
+ pg,err:=openPostgres(connect,dsn,admin);cancelConnect();if err!=nil{log.Fatal("Cannot open PostgreSQL: ",err)};defer pg.db.Close()
+ svc:=newService(p,token);svc.postgres=pg
+ srv:=&http.Server{Addr:addr,Handler:svc.routes(),ReadHeaderTimeout:5*time.Second,ReadTimeout:8*time.Second,WriteTimeout:25*time.Second,IdleTimeout:60*time.Second,MaxHeaderBytes:8192}
  ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM);defer stop()
  go func(){<-ctx.Done();shutdown,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel();_ = srv.Shutdown(shutdown)}()
  log.Printf("Dictionary listening on %s",addr)

@@ -1,41 +1,44 @@
-# ИИ-словарь Поля (Go)
- 
-Личный тестовый сервер с JSON API. Он не требует базы данных и использует клиент OpenAI Responses API через стандартную библиотеку Go. Ключ OpenAI **никогда** не включается в Android или репозиторий.
+# Polya backend — Go + PostgreSQL
 
-## Локальный запуск (Windows)
+The service supports registration, login, revocable 30-day sessions, personal review moderation and the contextual dictionary. The Android app keeps imported books, reading settings, vocabulary and reading statistics locally. This is a beta, not a production deployment.
 
-Установи Go 1.24 или новее. Создай API-ключ в панели OpenAI API на своём аккаунте (доступ и расходы API отдельно от подписки ChatGPT).
+## Start locally
 
-В PowerShell, из корня репозитория:
+Install Docker (with Compose). In the server directory make an untracked `.env` file:
 
-```powershell
-$env:OPENAI_API_KEY = Read-Host "OpenAI API key"
-$env:POLYA_ACCESS_TOKEN = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
-$env:POLYA_ACCESS_TOKEN
-cd server
-go run .
+```dotenv
+POSTGRES_PASSWORD=replace_with_long_random_alphanumeric_password
+POLYA_ADMIN_TOKEN=replace_with_distinct_random_token_at_least_24_chars
+# Optional: dictionary AI provider
+OPENAI_API_KEY=
 ```
 
-Команда выводит только отдельный код доступа к словарю. Не отправляй ключ OpenAI в приложение, не коммить его и не публикуй код доступа.
+Use randomly generated secrets, not the sample strings. Use URL-safe alphanumeric database passwords with this Compose file. Then run:
 
-**Android-эмулятор:** открой библиотеку → Словарь → Подключить ИИ-словарь. Адрес `http://10.0.2.2:8080`. Код доступа — значение POLYA_ACCESS_TOKEN. Подтверди отправку слова и предложения.
+```sh
+docker compose up --build -d
+curl http://localhost:8080/healthz
+```
 
-**Физический Android по USB:** при включённой отладке и запущенном adb выполни на компьютере `adb reverse tcp:8080 tcp:8080`. Адрес в debug APK: `http://127.0.0.1:8080`, код тот же. 
+The database is private to the Compose network, data is stored in the pgdata volume. The HTTP API is bound to localhost. Android emulator debug build: open Profile → Account, enter `http://10.0.2.2:8080`, email and password, register/login. Physical phones and production require an HTTPS reverse proxy and public hostname. Never send the admin token or OpenAI key to client devices. Register/login requires a password of at least 10 characters; passwords are salted and hashed with PBKDF2-HMAC-SHA256 (600,000 iterations), session tokens stored as digests, client session token encrypted via Android Keystore. Rate limits are in-memory and beta-grade.
 
-Для автономной работы телефона размести сервер на своём хосте за HTTPS-прокси (например, Caddy) с конфигурацией `POLYA_ADDR=0.0.0.0:8080` в закрытой сети/контейнере. Приложение принимает HTTPS для любых внешних адресов; локальный HTTP разрешён только в debug и только для localhost/эмулятора. Не выставляй незащищённый HTTP-порт в интернет. Dockerfile прилагается; перед запуском контейнера передай переменные окружения извне, не в образе. Production-сервису потребуются отдельные токены/аккаунты пользователей, постоянные лимиты, TLS и политика конфиденциальности.
+For standalone Go: set `DATABASE_URL`, `POLYA_ADMIN_TOKEN`, optionally `OPENAI_API_KEY`, then `go mod download github.com/lib/pq` and `go run .`. Tables are initialized on startup. See `postgres.go`. Use a PostgreSQL role restricted to this app's database. Enable verified TLS for remote database connections. Do not expose the database port.
 
-## Контракт
+## Moderation
 
-POST /v1/words/explain, Authorization: Bearer <код доступа>, Content-Type: application/json.
+The moderator lists pending records using a distinct admin secret and submits a decision with the exact current revision. Author edits increment the revision; stale decisions return 409. Approved reviews are immutable; rejected reviews can be corrected and resubmitted. Readers cannot change another user's private review. Only approved reviews appear in the published feed.
 
-Тело: word (до 80 символов) и sentence (до 420 символов). Для ответа валидируется JSON Schema: начальная форма, значение, объяснение контекста, простой пример, наглядная двухчастная схема. Схема отображается нативно, без генерации фото. OpenAI API принимает только выбранное слово и предложение, без идентификаторов пользователя, названия книги или всего текста. Запрос отключает сохранение Responses (`store: false`); это не обещание отсутствия иных журналов со стороны провайдера.
+```sh
+curl -H "Authorization: Bearer $POLYA_ADMIN_TOKEN" http://localhost:8080/v1/moderation/reviews
+curl -X POST -H "Authorization: Bearer $POLYA_ADMIN_TOKEN" -H "Content-Type: application/json" \
+  -d '{"id":"REVIEW_ID","revision":1,"decision":"approved","reason":""}' \
+  http://localhost:8080/v1/moderation/reviews
+```
 
-GET /healthz — проверка работы процесса, не подключения платного провайдера.
+For rejection use decision `rejected` and a reason. No moderator web dashboard yet. A reader confirms that the book was read; the server does not attempt to verify a physical book. Review uniqueness works per user and book identifier; imported books currently have device-local identifiers. A shared ISBN/catalog and cross-device library sync are future work.
 
-Переменные: OPENAI_API_KEY; POLYA_ACCESS_TOKEN (24+ символов); POLYA_MODEL (по умолчанию gpt-6.1-terra, настраивается под доступную модель, поддерживающую Structured Outputs и reasoning.effort=none); POLYA_ADDR (по умолчанию 127.0.0.1:8080). Перед запуском настрой бюджет/лимиты API в панели провайдера.
+## Tests
 
-Ограничения тестового сервера: до 20 платных запросов/мин и 200/сутки, четыре одновременных запроса; сбрасываются при перезапуске процесса. До 1000 ответов в RAM на 24 часа, ключ кэша — хеш слова и предложения. Сохранённые слова на телефоне не зависят от сервера.
+`go test -race ./...`; set `TEST_DATABASE_URL` to a separate disposable database to run real integration tests. GitHub Actions starts a PostgreSQL service. Do not use a production database for tests.
 
-## Тесты
-
-`go vet ./...`, `go test -race ./...`, `go build ./...`. Тесты проверяют вход, авторизацию, повторное использование кэша и контракт HTTP-клиента с фиктивным провайдером. Реальные платные запросы во время CI не отправляются.
+Before public launch: verified email and password reset, account deletion, moderation dashboard, rate limits at the reverse proxy, session cleanup, database migrations, monitoring, backups and load/security testing. No hosted instance is included.

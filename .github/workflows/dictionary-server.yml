@@ -11,6 +11,22 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: polya
+          POSTGRES_PASSWORD: polya_test_only
+          POSTGRES_DB: polya_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U polya -d polya_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://polya:polya_test_only@localhost:5432/polya_test?sslmode=disable
     defaults:
       run:
         working-directory: server
@@ -20,6 +36,7 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache: false
+      - run: go mod download github.com/lib/pq
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build -trimpath ./...

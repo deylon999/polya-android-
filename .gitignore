@@ -8,3 +8,5 @@ local.properties
 *.keystore
 .env
 server/polya
+
+server/data/

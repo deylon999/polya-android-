@@ -1,6 +1,7 @@
 FROM golang:1.24-alpine AS build
 WORKDIR /src
-COPY go.mod main.go ./
+COPY go.mod go.sum *.go ./
+RUN go mod download github.com/lib/pq
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /polya .
 FROM alpine:3.22
 RUN apk add --no-cache ca-certificates && addgroup -S polya && adduser -S -G polya polya
