@@ -1,0 +1,180 @@
+package com.polya.app.data
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.text.Html
+import android.util.Xml
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.URI
+import java.time.LocalDate
+import java.util.UUID
+import java.util.zip.ZipFile
+
+data class LocalData(
+    val books: List<Book> = emptyList(),
+    val savedWords: Set<String> = Demo.words.map { it.key }.toSet(),
+    val want: Set<String> = setOf("sol"),
+    val finished: Set<String> = emptySet(),
+    val likes: Set<String> = emptySet(),
+    val bookmarks: Set<String> = emptySet(),
+    val positions: Map<String,Position> = emptyMap(),
+    val drafts: List<ReviewDraft> = emptyList(),
+    val days: Set<String> = (0L..6L).map { LocalDate.now().minusDays(it).toString() }.toSet(),
+    val seconds: Map<String,Int> = mapOf(LocalDate.now().toString() to 720)
+)
+
+class LocalRepository(context: Context) {
+    private val app = context.applicationContext
+    private val prefs = app.getSharedPreferences("polya_local_v1",Context.MODE_PRIVATE)
+    // A single conflated background writer preserves ordering and avoids JSON work on the UI thread.
+    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val pending = Channel<LocalData>(Channel.CONFLATED)
+    init { writer.launch { for(data in pending) runCatching { persist(data) } } }
+    fun close(){ pending.close() }
+    private val directory get() = File(app.filesDir,"epubs").apply { mkdirs() }
+    suspend fun load(): LocalData = withContext(Dispatchers.IO) {
+        val d = LocalData()
+        val j = runCatching { JSONObject(prefs.getString("state","{}") ?: "{}") }.getOrElse { JSONObject() }
+        fun set(key:String,default:Set<String>) = j.optJSONArray(key)?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet() } ?: default
+        val imports = directory.listFiles()?.filter { it.isDirectory }?.mapNotNull { folder ->
+            runCatching {
+                val m=JSONObject(File(folder,"meta.json").readText())
+                Book(folder.name,m.getString("title"),m.optString("author","Неизвестный автор"),
+                    m.optString("author",""),metadata="EPUB · личная книга",difficulty="",
+                    imported=true,description="Добавлена с устройства.",chapterCount=m.optInt("chapterCount"))
+            }.getOrNull()
+        }?.sortedBy { it.title } ?: emptyList()
+        val positions= j.optJSONObject("positions")?.let { p -> p.keys().asSequence().mapNotNull { k -> p.optJSONObject(k)?.let { k to Position(it.optInt("chapter"),it.optInt("paragraph"),it.optInt("offset"),it.optInt("progress")) } }.toMap() } ?: emptyMap()
+        val drafts=j.optJSONArray("drafts")?.let { a -> (0 until a.length()).mapNotNull { n -> a.optJSONObject(n)?.let {
+            ReviewDraft(it.optString("bookId"),it.optInt("rating"),it.optString("title"),it.optString("body"),it.optBoolean("spoilers"),it.optLong("timestamp"))
+        } } } ?: emptyList()
+        val seconds=j.optJSONObject("seconds")?.let { s -> s.keys().asSequence().associateWith { s.optInt(it) } } ?: d.seconds
+        d.copy(books=imports,savedWords=set("words",d.savedWords),want=set("want",d.want),finished=set("finished",d.finished),
+            likes=set("likes",d.likes),bookmarks=set("bookmarks",d.bookmarks),positions=positions,drafts=drafts,
+            days=set("days",d.days),seconds=seconds)
+    }
+    fun save(data:LocalData) { pending.trySend(data) }
+    private fun persist(data:LocalData) {
+        val pos=JSONObject(); data.positions.forEach { (k,v) -> pos.put(k,JSONObject().put("chapter",v.chapter).put("paragraph",v.paragraph).put("offset",v.offset).put("progress",v.progressPermille)) }
+        val seconds=JSONObject();data.seconds.forEach { (k,v) -> seconds.put(k,v) }
+        val drafts=JSONArray();data.drafts.forEach { drafts.put(JSONObject().put("bookId",it.bookId).put("rating",it.rating).put("title",it.title).put("body",it.body).put("spoilers",it.spoilers).put("timestamp",it.timestamp)) }
+        val j=JSONObject().put("words",JSONArray(data.savedWords.toList())).put("want",JSONArray(data.want.toList()))
+            .put("finished",JSONArray(data.finished.toList())).put("likes",JSONArray(data.likes.toList()))
+            .put("bookmarks",JSONArray(data.bookmarks.toList())).put("positions",pos).put("drafts",drafts)
+            .put("days",JSONArray(data.days.toList())).put("seconds",seconds)
+        prefs.edit().putString("state",j.toString()).apply()
+    }
+    suspend fun importEpub(uri:Uri): Book = withContext(Dispatchers.IO) {
+        val fileName=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c -> if(c.moveToFirst()) c.getString(0) else null } ?: "Книга.epub"
+        // A provider can omit the extension, so inspect the ZIP/OPF rather than trusting MIME alone.
+        val id="local-"+UUID.randomUUID().toString()
+        val folder=File(directory,id).apply { mkdirs() }
+        val zip=File(folder,"source.epub")
+        try {
+            app.contentResolver.openInputStream(uri)?.use { input ->
+                zip.outputStream().use { output ->
+                    val buf=ByteArray(32*1024);var total=0L
+                    while(true){ val n=input.read(buf);if(n<0)break;total+=n;require(total<=64L*1024*1024){"Файл больше 64 МБ."};output.write(buf,0,n) }
+                }
+            } ?: error("Не удалось открыть выбранный файл.")
+            val content=EpubParser.parse(zip,fileName.substringBeforeLast('.'))
+            val meta=JSONObject().put("title",content.first.first).put("author",content.first.second).put("chapterCount",content.second.size)
+            File(folder,"meta.json").writeText(meta.toString())
+            File(folder,"chapters.json").writeText(JSONArray(content.second.map { ch ->
+                JSONObject().put("title",ch.title).put("paragraphs",JSONArray(ch.paragraphs))
+            }).toString())
+            Book(id,content.first.first,content.first.second,content.first.second,
+                metadata="EPUB · личная книга",difficulty="",description="Добавлена с устройства.",imported=true,chapterCount=content.second.size)
+        } catch(e:Exception) {
+            folder.deleteRecursively()
+            throw e
+        }
+    }
+    suspend fun chapters(book:Book):List<Chapter> = withContext(Dispatchers.IO) {
+        if(!book.imported) return@withContext if(book.id=="rem") Demo.sample else emptyList()
+        val a=JSONArray(File(File(directory,book.id),"chapters.json").readText())
+        List(a.length()){ i ->
+            val ch=a.getJSONObject(i);val ps=ch.getJSONArray("paragraphs")
+            Chapter(ch.getString("title"),List(ps.length()){ps.getString(it)})
+        }
+    }
+}
+
+/** Text-only, bounded EPUB importer. It never unpacks archive paths to the filesystem or executes HTML. */
+object EpubParser {
+    private const val ENTRY_LIMIT = 4*1024*1024
+    private fun InputStream.bounded(max:Int):ByteArray {
+        val out=ByteArrayOutputStream(); val buf=ByteArray(16384);var total=0
+        while(true){val n=read(buf);if(n<0)break;total+=n;require(total<=max){"Слишком большой раздел EPUB."};out.write(buf,0,n)}
+        return out.toByteArray()
+    }
+    private fun ZipFile.read(path:String, max:Int=ENTRY_LIMIT): ByteArray {
+        val e=getEntry(path) ?: error("В EPUB отсутствует необходимый раздел.")
+        require(!e.isDirectory && (e.size < 0 || e.size<=max)){"Слишком большой раздел EPUB."}
+        return getInputStream(e).use { it.bounded(max) }
+    }
+    private fun parser(data:ByteArray):XmlPullParser = Xml.newPullParser().apply {
+        setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES,true)
+        setInput(data.inputStream(),null)
+    }
+    internal fun resolve(base:String, href:String):String {
+        val u=URI(null,null,"/"+base,null).resolve(URI(href.substringBefore('#'))).normalize()
+        require(!u.isAbsolute && u.rawAuthority==null && u.path.startsWith("/") && !u.path.contains("/../")){"Недопустимый путь EPUB."}
+        val path=u.path.removePrefix("/")
+        require(path.isNotBlank() && path.split('/').none { it==".." }){"Недопустимый путь EPUB."}
+        return path
+    }
+    fun parse(file:File,fallback:String):Pair<Pair<String,String>,List<Chapter>> = ZipFile(file).use { z ->
+        require(z.size()<=10000){"Слишком много файлов в книге."}
+        val x=parser(z.read("META-INF/container.xml",256*1024))
+        var opf:String?=null
+        while(x.eventType!=XmlPullParser.END_DOCUMENT){
+            if(x.eventType==XmlPullParser.START_TAG && x.name=="rootfile"){opf=x.getAttributeValue(null,"full-path");break}
+            x.next()
+        }
+        val opfPath=opf ?: error("Не найдена структура EPUB.")
+        require(!opfPath.startsWith("/") && opfPath.split('/').none{it==".."})
+        val p=parser(z.read(opfPath))
+        var title="";var author=""
+        val manifest=linkedMapOf<String,String>();val spine=mutableListOf<String>()
+        while(p.eventType!=XmlPullParser.END_DOCUMENT){
+            if(p.eventType==XmlPullParser.START_TAG) when(p.name){
+                "title" -> if(title.isEmpty()) title=p.nextText()
+                "creator" -> if(author.isEmpty()) author=p.nextText()
+                "item" -> {
+                    val id=p.getAttributeValue(null,"id");val href=p.getAttributeValue(null,"href");val type=p.getAttributeValue(null,"media-type")
+                    if(id!=null && href!=null && type in listOf("application/xhtml+xml","text/html"))manifest[id]=resolve(opfPath,href)
+                }
+                "itemref" -> p.getAttributeValue(null,"idref")?.let { spine.add(it) }
+            }
+            p.next()
+        }
+        val paths=spine.mapNotNull(manifest::get).ifEmpty{manifest.values.toList()}.distinct()
+        require(paths.size<=500){"В книге больше 500 разделов."}
+        var total=0
+        val chapters=paths.mapIndexedNotNull { i,path ->
+            val raw=z.read(path); total+=raw.size
+            require(total<=16*1024*1024){"Суммарный текст книги превышает лимит 16 МБ."}
+            val html=raw.toString(Charsets.UTF_8)
+                .replace(Regex("(?is)<(script|style|head)\\b[^>]*>.*?</\\1>"),"")
+            val plain=Html.fromHtml(html,Html.FROM_HTML_MODE_LEGACY).toString()
+            val paragraphs=plain.split(Regex("\\n+")).map(String::trim).filter(String::isNotBlank)
+                .flatMap { if(it.length<=1800) listOf(it) else it.chunked(1800) }
+            if(paragraphs.isEmpty())null else Chapter("ГЛАВА ${i+1}",paragraphs)
+        }
+        require(chapters.isNotEmpty()){"В EPUB не найден читаемый текст."}
+        (title.trim().take(200).ifBlank{fallback.take(200)} to author.trim().take(160).ifBlank{"Неизвестный автор"}) to chapters
+    }
+}
