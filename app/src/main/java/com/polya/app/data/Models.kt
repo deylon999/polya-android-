@@ -1,0 +1,104 @@
+package com.polya.app.data
+
+import androidx.compose.runtime.Immutable
+import com.polya.app.R
+import java.time.LocalDate
+import java.util.Locale
+
+@Immutable
+data class Book(
+    val id: String,
+    val title: String,
+    val author: String,
+    val coverAuthor: String,
+    val artwork: Int? = null,
+    val coverColor: Long = 0xFF25313E,
+    val lightCover: Boolean = false,
+    val metadata: String = "",
+    val difficulty: String = "Средняя сложность",
+    val ratingTenths: Int? = null,
+    val ratingCount: String = "",
+    val reviewCount: Int = 0,
+    val description: String = "",
+    val imported: Boolean = false,
+    val chapterCount: Int = 0,
+)
+@Immutable
+data class Review(val id: String, val bookId: String, val user: String, val initials: String,
+                  val time: String, val ageHours: Int, val rating: Int, val title: String,
+                  val body: String, val likes: Int, val comments: Int)
+@Immutable
+data class Word(val key: String, val title: String, val meaning: String, val context: String? = null,
+                val image: Int? = null)
+@Immutable
+data class Chapter(val title: String, val paragraphs: List<String>)
+@Immutable
+data class Position(val chapter: Int = 0, val paragraph: Int = 0, val offset: Int = 0, val progressPermille: Int = 0)
+@Immutable
+data class ReviewDraft(val bookId: String, val rating: Int, val title: String, val body: String,
+                       val spoilers: Boolean, val timestamp: Long = System.currentTimeMillis())
+enum class Shelf { READING, WANT, FINISHED }
+enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, PROFILE, DRAFTS }
+object Demo {
+    val books = listOf(
+        Book("rem", "Три товарища", "Эрих Мария Ремарк", "Э. М. Ремарк", R.drawable.cover_remarque,
+            0xFF222C3C, metadata="Роман · 1936", ratingTenths=89,
+            ratingCount="2 078", reviewCount=236,
+            description="Трое друзей пытаются найти опору в Германии между войнами. История о любви, дружбе и утрате."),
+        Book("sol","Солярис","Станислав Лем","Станислав Лем",R.drawable.cover_solaris,
+            0xFFD4DDEA,true,"Научная фантастика · 1961", ratingTenths=87,
+            ratingCount="1 285",reviewCount=118,
+            description="Учёные исследуют загадочную планету, которая заставляет их столкнуться с собственными воспоминаниями."),
+        Book("orw","1984","Джордж Оруэлл","Джордж Оруэлл",R.drawable.cover_orwell,
+            0xFF29392E,metadata="Антиутопия · 1949",ratingTenths=89,ratingCount="2 451",
+            reviewCount=312,description="В мире тотального контроля Уинстон пытается сохранить право на собственные мысли и сомнения.")
+    )
+    val reviews = listOf(
+        Review("r1","rem","alex.s","АС","2 часа назад",2,90,"Дружба сильнее времени",
+            "Ремарк не идеализирует героев. Именно поэтому их дружба кажется настоящей.",128,12),
+        Review("r2","sol","maria.v","МВ","1 час назад",1,85,"Не про космос, а про нас",
+            "Лем заставляет задуматься: можно ли понять чужой разум, если не понимаешь себя?",87,9),
+        Review("r3","rem","maria.v","МВ","Вчера",24,95,"Тихая сила этой книги",
+            "Ремарк не объясняет, как надо жить. Он показывает, почему важно быть рядом.",94,6),
+        Review("r4","orw","alex.s","АС","Вчера",25,91,"Свобода начинается с мысли",
+            "Книга о цене правды и способности оставаться собой.",41,3),
+    )
+    val vanity = Word("тщеславие","Тщеславие",
+        "Сильное желание, чтобы другие тобой восхищались и хвалили тебя.",
+        "Герой устал жить ради чужого одобрения и постоянно доказывать, что он успешен.",
+        R.drawable.word_vanity)
+    val words = listOf(vanity,
+        Word("снисходительность","Снисходительность","Мягкое отношение к чужим слабостям."),
+        Word("благоволение","Благоволение","Доброжелательное отношение к человеку."),
+        Word("великодушие","Великодушие","Умение прощать и поступать щедро."),
+        Word("суета","Суета","Спешка из-за мелких, часто неважных дел."),
+        Word("скрупулёзный","Скрупулёзный","Очень внимательный к мелким деталям."),
+        Word("негодование","Негодование","Сильное возмущение чем-то несправедливым."),
+        Word("озарение","Озарение","Внезапное ясное понимание."),
+        Word("сдержанность","Сдержанность","Умение не показывать слишком сильно свои эмоции."),
+        Word("безмятежность","Безмятежность","Состояние спокойствия без тревоги."),
+        Word("ропот","Ропот","Тихое недовольство или жалобы."),
+        Word("непреклонный","Непреклонный","Тот, кто твёрдо стоит на своём решении.")
+    )
+    // Original illustrative fragment written for the mockup, not an actual quotation from Remarque.
+    val sample = listOf(Chapter("ГЛАВА 6",listOf(
+        "В тот вечер город казался особенно большим и чужим. Мы шли вдоль домов, говорили о пустяках и смеялись громче обычного.",
+        "Он признался, что устал от вечной гонки — от планов, ожиданий и собственного тщеславия.",
+        "Всё чаще ему казалось, что настоящая жизнь проходит мимо.",
+        "Нам хотелось забыть обо всём хотя бы на один вечер."
+    )))
+    val sampleReviewBody = "Ремарк показывает, как люди сохраняют человечность, когда мир становится чужим. Здесь важны не только события, но и то, что происходит между героями."
+}
+fun formatRating(tenths: Int): String = "${tenths.coerceIn(0,100) / 10},${tenths.coerceIn(0,100) % 10}"
+fun normalizeWord(text: String): String = text.trim().lowercase(Locale.ROOT).replace('ё','е')
+fun resolveWord(raw: String): Word? {
+    val key = normalizeWord(raw)
+    if (key in setOf("тщеславия","тщеславием","тщеславию","тщеславии")) return Demo.vanity
+    return Demo.words.firstOrNull { normalizeWord(it.key) == key }
+}
+fun streakLength(days: Set<String>, today: LocalDate = LocalDate.now()): Int {
+    var day = if (today.toString() in days) today else today.minusDays(1)
+    var count = 0
+    while (day.toString() in days) { count++; day = day.minusDays(1) }
+    return count
+}
