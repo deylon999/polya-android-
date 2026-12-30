@@ -29,7 +29,10 @@ data class Review(val id: String, val bookId: String, val user: String, val init
                   val body: String, val likes: Int, val comments: Int)
 @Immutable
 data class Word(val key: String, val title: String, val meaning: String, val context: String? = null,
-                val image: Int? = null)
+                val image: Int? = null, val example: String? = null,
+                val visualKind: String? = null, val visualBefore: String? = null,
+                val visualAfter: String? = null, val sentence: String? = null,
+                val sourceTitle: String? = null, val sense: String? = null, val ai: Boolean = false)
 @Immutable
 data class Chapter(val title: String, val paragraphs: List<String>)
 @Immutable
@@ -38,7 +41,7 @@ data class Position(val chapter: Int = 0, val paragraph: Int = 0, val offset: In
 data class ReviewDraft(val bookId: String, val rating: Int, val title: String, val body: String,
                        val spoilers: Boolean, val timestamp: Long = System.currentTimeMillis())
 enum class Shelf { READING, WANT, FINISHED }
-enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, PROFILE, DRAFTS }
+enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, WORD_DETAIL, PROFILE, DRAFTS }
 object Demo {
     val books = listOf(
         Book("rem", "Три товарища", "Эрих Мария Ремарк", "Э. М. Ремарк", R.drawable.cover_remarque,

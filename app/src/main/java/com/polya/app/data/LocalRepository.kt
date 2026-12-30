@@ -24,7 +24,7 @@ import java.util.zip.ZipFile
 
 data class LocalData(
     val books: List<Book> = emptyList(),
-    val savedWords: Set<String> = Demo.words.map { it.key }.toSet(),
+    val savedWords: Set<String> = emptySet(),
     val want: Set<String> = setOf("sol"),
     val finished: Set<String> = emptySet(),
     val likes: Set<String> = emptySet(),
@@ -37,6 +37,8 @@ data class LocalData(
 
 class LocalRepository(context: Context) {
     private val app = context.applicationContext
+    val dictionary = DictionaryStore(app)
+    val dictionaryConfig = DictionaryConfigStore(app)
     private val prefs = app.getSharedPreferences("polya_local_v1",Context.MODE_PRIVATE)
     // A single conflated background writer preserves ordering and avoids JSON work on the UI thread.
     private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
