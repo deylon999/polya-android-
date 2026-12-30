@@ -49,8 +49,9 @@ import java.time.LocalDate
                 Row(horizontalArrangement=Arrangement.spacedBy(16.dp)){
                     Demo.books.drop(1).forEach { book ->
                         BoxWithConstraints(Modifier.weight(1f)){
+                            val coverWidth = maxWidth
                             Column(Modifier.fillMaxWidth().clickable{vm.detail(book)}){
-                                Cover(book,maxWidth,208.dp);SpacerH(8)
+                                Cover(book,coverWidth,208.dp);SpacerH(8)
                                 Row(verticalAlignment=Alignment.CenterVertically){
                                     T(book.title,16,true,modifier=Modifier.weight(1f),lineHeight=21,maxLines=1)
                                     T(formatRating(book.ratingTenths ?:0),15,true,P.Accent,lineHeight=20)

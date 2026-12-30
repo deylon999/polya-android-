@@ -1,6 +1,7 @@
 package com.polya.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -95,8 +96,7 @@ private val wordsPattern=Regex("""\p{L}+(?:[-'’]\p{L}+)*""")
                 }
             }
             val word=s.word
-            AnimatedVisibility(visible=word!=null,modifier=Modifier.align(Alignment.BottomCenter),
-                enter=slideInVertically{it}+fadeIn(),exit=slideOutVertically{it}+fadeOut()){
+            ReaderSheetVisibility(visible=word!=null,modifier=Modifier.align(Alignment.BottomCenter)){
                 if(word!=null)Column(Modifier.fillMaxWidth().heightIn(max=sheetMax)
                     .clip(RoundedCornerShape(topStart=26.dp,topEnd=26.dp)).background(P.White)
                     .verticalScroll(rememberScrollState()).padding(horizontal=24.dp)){
@@ -131,6 +131,21 @@ private val wordsPattern=Regex("""\p{L}+(?:[-'’]\p{L}+)*""")
             IconAction(R.drawable.ic_plus,"Больше",{vm.changeFont(1)})
         }},confirmButton={TextButton(onClick={settings=false}){T("Готово",15,true,P.Accent)}})
 }
+@Composable
+private fun ReaderSheetVisibility(
+    visible: Boolean,
+    modifier: Modifier,
+    content: @Composable AnimatedVisibilityScope.() -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut(),
+        content = content
+    )
+}
+
 @Composable private fun ReaderParagraph(paragraph:String,fontSize:Int,onWord:(String)->Unit,demo:Boolean){
     var layout by remember(paragraph){mutableStateOf<TextLayoutResult?>(null)}
     val currentOnWord by rememberUpdatedState(onWord)
