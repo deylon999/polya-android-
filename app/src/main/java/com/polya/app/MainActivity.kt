@@ -35,7 +35,7 @@ class MainActivity:ComponentActivity(){
                 val s by vm.state.collectAsStateWithLifecycle()
                 val snackbar=remember{SnackbarHostState()}
                 val holder=rememberSaveableStateHolder()
-                val light=s.screen==Screen.READER
+                val light=s.screen==Screen.READER || s.screen==Screen.WORD_DETAIL
                 SideEffect{
                     WindowCompat.getInsetsController(window,window.decorView).apply{
                         isAppearanceLightStatusBars=light
@@ -59,6 +59,7 @@ class MainActivity:ComponentActivity(){
                             Screen.EDITOR -> Editor(s,vm)
                             Screen.READER -> Reader(s,vm)
                             Screen.WORDS -> Words(s,vm)
+                            Screen.WORD_DETAIL -> SavedWordDetail(s,vm)
                             Screen.PROFILE -> Profile(s,vm)
                             Screen.DRAFTS -> Drafts(s,vm)
                         }

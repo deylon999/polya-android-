@@ -46,11 +46,12 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 
-private val wordsPattern=Regex("""\p{L}+(?:[-'’]\p{L}+)*""")
+private val wordsPattern=Regex("""[\p{L}\p{M}]+(?:[-'’][\p{L}\p{M}]+)*""")
 @Composable fun Reader(s:AppState,vm:PolyaViewModel){
     val book=s.selectedBook
     val chapter=s.chapters.getOrNull(s.chapter) ?: return
     var settings by remember{mutableStateOf(false)}
+    var dictionarySettings by remember{mutableStateOf(false)}
     val owner=LocalLifecycleOwner.current
     LaunchedEffect(owner,book.id){
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
@@ -83,7 +84,7 @@ private val wordsPattern=Regex("""\p{L}+(?:[-'’]\p{L}+)*""")
                         SpacerH(24)
                     }
                     itemsIndexed(chapter.paragraphs,key={i,_->i}){_,paragraph->
-                        ReaderParagraph(paragraph,s.fontSize,vm::pickWord,!book.imported);SpacerH(27)
+                        ReaderParagraph(paragraph,s.fontSize,{q->vm.pickWord(q.copy(sourceTitle=book.title))},!book.imported);SpacerH(27)
                     }
                     item(key="chapter-footer"){
                         Rule(P.PaperLine);SpacerH(12)
@@ -106,25 +107,13 @@ private val wordsPattern=Regex("""\p{L}+(?:[-'’]\p{L}+)*""")
                         T(word.title,29,true,P.PaperInk,Modifier.weight(1f),lineHeight=35,spacing=-.7f)
                         IconAction(R.drawable.ic_close,"Закрыть определение",vm::closeWord,P.PaperMuted,21,44)
                     }
-                    SpacerH(7)
-                    Row(verticalAlignment=Alignment.Top){
-                        T(word.meaning,16,true,P.PaperInk,Modifier.weight(1f),lineHeight=23)
-                        if(word.image!=null){
-                            SpacerW(14);Image(painterResource(word.image),"Иллюстрация к слову",Modifier.size(113.dp,103.dp).clip(RoundedCornerShape(11.dp)),contentScale=ContentScale.Crop)
-                        }
-                    }
-                    if(word.context!=null&&!book.imported){
-                        SpacerH(16);Rule(P.PaperLine);SpacerH(14)
-                        T("В этом предложении",13,true,P.BlueInk,lineHeight=19);SpacerH(8);T(word.context,15,false,P.PaperInk,lineHeight=22)
-                    }
-                    SpacerH(23)
-                    val known=Demo.words.any{it.key==word.key};val saved=word.key in s.local.savedWords
-                    PButton(if(saved)"Сохранено в словаре" else "Сохранить в словарь",{vm.toggleWord(word)},Modifier.fillMaxWidth(),height=51,paper=true,icon=if(saved)R.drawable.ic_check else R.drawable.ic_bookmark,enabled=known)
+                    WordCardBody(s,word,vm,{dictionarySettings=true})
                     SpacerH(13)
                 }
             }
         }
     }
+    if(dictionarySettings)DictionarySettingsDialog(s,vm){dictionarySettings=false}
     if(settings)AlertDialog(onDismissRequest={settings=false},title={T("Размер текста",21,true)},
         text={Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
             IconAction(R.drawable.ic_minus,"Меньше",{vm.changeFont(-1)});T("${s.fontSize}",24,true,P.Accent)
@@ -146,7 +135,7 @@ private fun ReaderSheetVisibility(
     )
 }
 
-@Composable private fun ReaderParagraph(paragraph:String,fontSize:Int,onWord:(String)->Unit,demo:Boolean){
+@Composable private fun ReaderParagraph(paragraph:String,fontSize:Int,onWord:(WordQuery)->Unit,demo:Boolean){
     var layout by remember(paragraph){mutableStateOf<TextLayoutResult?>(null)}
     val currentOnWord by rememberUpdatedState(onWord)
     val ranges=remember(paragraph){wordsPattern.findAll(paragraph).toList()}
@@ -160,7 +149,8 @@ private fun ReaderSheetVisibility(
         detectTapGestures{point->
             val result=layout ?: return@detectTapGestures
             val offset=result.getOffsetForPosition(point)
-            ranges.firstOrNull{offset in it.range}?.let{currentOnWord(it.value)}
+            if(offset<paragraph.length && result.getBoundingBox(offset).contains(point))
+                ranges.firstOrNull{offset in it.range}?.let{currentOnWord(wordQuery(paragraph,it.range))}
         }
     },style=TextStyle(color=P.PaperInk,fontFamily=P.FontRead,fontSize=fontSize.sp,lineHeight=(fontSize*1.6f).sp),
         onTextLayout={layout=it})

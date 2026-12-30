@@ -9,7 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,7 +27,7 @@ import com.polya.app.ui.theme.P
         Shelf.WANT -> s.books.filter{it.id in s.local.want}
         Shelf.FINISHED -> s.books.filter{it.id in s.local.finished}
     }
-    val words=Demo.words.filter{it.key in s.local.savedWords}
+    val words=s.vocabulary
     Column(Modifier.fillMaxSize()){
         Header("Мои книги")
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(start=24.dp,end=24.dp,top=6.dp,bottom=18.dp)){
@@ -58,7 +59,7 @@ import com.polya.app.ui.theme.P
                 }
             }
             item(key="dicthead"){SpacerH(10);Rule();SpacerH(22);Section("Словарь","Все"){vm.go(Screen.WORDS)};T("${words.size} сохранённых слов",13,false,P.Muted,lineHeight=19);SpacerH(16);Rule()}
-            items(words.take(2),key={"word-"+it.key}){word->WordRow(word){vm.read(Demo.books.first(),word)};Rule()}
+            items(words.take(2),key={"word-"+it.key}){word->WordRow(word){vm.openSavedWord(word)};Rule()}
             if(words.isEmpty()) item(key="words-empty"){Empty("Нажми на слово при чтении, чтобы сохранить его здесь.")}
         }
         PolyaNav(Screen.LIBRARY,vm::tab)
@@ -71,12 +72,23 @@ import com.polya.app.ui.theme.P
     }
 }
 @Composable fun Words(s:AppState,vm:PolyaViewModel){
-    Column{
-        Header("Словарь",vm::back)
-        LazyColumn(contentPadding=PaddingValues(horizontal=24.dp,vertical=8.dp)){
-            items(Demo.words.filter{it.key in s.local.savedWords},key={it.key}){word->
-                WordRow(word){vm.read(Demo.books.first(),word)};Rule()
+    var query by rememberSaveable{mutableStateOf("")}
+    var connection by remember{mutableStateOf(false)}
+    val filtered=remember(s.vocabulary,query){s.vocabulary.filter{it.title.contains(query.trim(),true)||it.meaning.contains(query.trim(),true)}}
+    Column(Modifier.fillMaxSize()){
+        Header("Словарь",vm::back,R.drawable.ic_more,"Подключение ИИ-словаря",{connection=true})
+        Column(Modifier.padding(horizontal=24.dp)){
+            InputField(query,{query=it},"Найти слово",maxLength=80)
+            SpacerH(10)
+            T("${s.vocabulary.size} сохранённых слов",13,false,P.Muted,lineHeight=19)
+            if(!s.dictionarySettings.configured){
+                SpacerH(12);PButton("Подключить ИИ-словарь",{connection=true},Modifier.fillMaxWidth(),secondary=true)
             }
         }
+        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(horizontal=24.dp,vertical=8.dp)){
+            if(filtered.isEmpty())item { Empty(if(query.isBlank())"Нажми на слово в книге и сохрани объяснение." else "Ничего не найдено.") }
+            items(filtered,key={it.key}){word->WordRow(word){vm.openSavedWord(word)};Rule()}
+        }
     }
+    if(connection)DictionarySettingsDialog(s,vm){connection=false}
 }
