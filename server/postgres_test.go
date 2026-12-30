@@ -28,6 +28,7 @@ func TestPostgresAccountAndModeration(t *testing.T){
  put:=func(token string)*httptest.ResponseRecorder{raw,_:=json.Marshal(input);return call("PUT","/v1/reviews/mine",token,string(raw))}
  input.Read=false;if w:=put(a);w.Code!=400{t.Fatal(w.Code)};input.Read=true
  if w:=put(a);w.Code!=200{t.Fatal(w.Code,w.Body.String())}
+ input.ID=randomHex(16);if w:=put(a);w.Code!=409{t.Fatal("duplicate review for the same book",w.Code)};input.ID=id
  if w:=call("GET","/v1/reviews/mine",b,"");w.Body.String()!="[]\n"{t.Fatal("foreign private review accessible")}
  input.Revision=1;input.Rating=81
  if w:=put(b);w.Code!=409{t.Fatal("foreign edit",w.Code)}
