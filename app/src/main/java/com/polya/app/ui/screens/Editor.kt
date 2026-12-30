@@ -25,6 +25,7 @@ import com.polya.app.data.*
 import com.polya.app.ui.*
 import com.polya.app.ui.theme.P
 import kotlin.math.roundToInt
+import androidx.lifecycle.repeatOnLifecycle
 
 @Composable fun InputField(value:String,onChange:(String)->Unit,placeholder:String="",
                            singleLine:Boolean=true,maxLength:Int=2000,
@@ -48,6 +49,19 @@ import kotlin.math.roundToInt
     var body by rememberSaveable(book.id){mutableStateOf(draft?.body?:"")}
     var spoiler by rememberSaveable(book.id){mutableStateOf(draft?.spoilers?:false)}
     val locked=draft?.status==ReviewStatus.APPROVED
+    if(locked){
+        Column(Modifier.fillMaxSize()){
+            Header("Рецензия",vm::back)
+            Column(Modifier.padding(24.dp)){
+                T("Опубликовано",14,true,P.Accent);SpacerH(12)
+                val published=requireNotNull(draft)
+                T(formatRating(published.rating),48,true,P.Accent);SpacerH(12)
+                T(published.title,22,true);SpacerH(9);T(published.body,15,false,P.Muted,lineHeight=22)
+                SpacerH(16);T("Оценка зафиксирована.",13,false,P.Muted)
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize()){
         Header(if(draft==null)"Новая рецензия" else "Редактирование",vm::back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=24.dp)){
@@ -88,6 +102,7 @@ import kotlin.math.roundToInt
     }
 }
 @Composable fun Profile(s:AppState,vm:PolyaViewModel){
+    LaunchedEffect(s.dictionarySettings){vm.refreshReviews()}
     Column(Modifier.fillMaxSize()){
         Header("Профиль",vm::back)
         Column(Modifier.padding(24.dp)){
@@ -102,7 +117,12 @@ import kotlin.math.roundToInt
     }
 }
 @Composable fun Drafts(s:AppState,vm:PolyaViewModel){
-    LaunchedEffect(s.dictionarySettings){vm.refreshReviews()}
+    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(s.dictionarySettings,owner){
+        if(s.dictionarySettings.accountId.isNotBlank())owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED){
+            while(true){vm.refreshReviews();kotlinx.coroutines.delay(30_000)}
+        }
+    }
     Column(Modifier.fillMaxSize()){
         Header("Мои рецензии",vm::back,R.drawable.ic_more,"Обновить статус",{vm.refreshReviews()})
         Column(Modifier.padding(horizontal=24.dp)){
@@ -111,7 +131,7 @@ import kotlin.math.roundToInt
         androidx.compose.foundation.lazy.LazyColumn(contentPadding=PaddingValues(24.dp)){
             if(s.myDrafts.isEmpty())item { Empty("У тебя ещё нет рецензий.") }
             items(s.myDrafts.size){i ->
-                val d=s.myDrafts[i];val book=s.books.firstOrNull{it.id==d.bookId}
+                val d=s.myDrafts[i];val book=s.books.firstOrNull{it.id==d.bookId} ?: if(d.revision>0)Book(d.bookId,d.bookTitle,d.bookAuthor,d.bookAuthor) else null
                 T(book?.title ?: d.bookTitle.ifBlank{"Книга"},14,false,P.Muted);SpacerH(8)
                 Row(verticalAlignment=Alignment.CenterVertically){T(d.title,19,true,modifier=Modifier.weight(1f));T(formatRating(d.rating),27,true,P.Accent)}
                 SpacerH(9);T(d.body,15,false,P.Muted,lineHeight=22)

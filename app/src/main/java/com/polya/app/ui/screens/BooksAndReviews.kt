@@ -27,6 +27,7 @@ import com.polya.app.ui.theme.P
 @Composable fun Detail(s:AppState,vm:PolyaViewModel){
     val book=s.selectedBook
     var confirm by remember{mutableStateOf(false)}
+    var openEditor by remember{mutableStateOf(false)}
     val myReview=s.myDrafts.firstOrNull{it.bookId==book.id}
     Column(Modifier.fillMaxSize()){
         Header("Книга",vm::back,R.drawable.ic_bookmark,"Сохранить книгу",{vm.want(book)})
@@ -55,10 +56,10 @@ import com.polya.app.ui.theme.P
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
                     PButton(if(book.id=="rem")"Продолжить" else "Читать",{vm.read(book)},Modifier.weight(1f))
-                    PButton(if(myReview!=null)"Моя рецензия" else "Оценить",{if(book.id in s.local.finished)vm.startReview(book) else confirm=true},Modifier.weight(1f),secondary=true)
+                    PButton(if(myReview!=null)"Моя рецензия" else "Оценить",{if(book.id in s.local.finished)vm.startReview(book) else {openEditor=true;confirm=true}},Modifier.weight(1f),secondary=true)
                 }
                 SpacerH(10)
-                if(book.id !in s.local.finished)PButton("Отметить прочитанной",{confirm=true},Modifier.fillMaxWidth(),secondary=true)
+                if(book.id !in s.local.finished)PButton("Отметить прочитанной",{openEditor=false;confirm=true},Modifier.fillMaxWidth(),secondary=true)
                 else T("Прочитано",13,true,P.Accent)
                 if(myReview!=null){SpacerH(6);T(myReview.status.label,13,true,P.Accent)}
                 SpacerH(24);Section("О книге");SpacerH(8);T(book.description,15,false,P.Muted,lineHeight=22)
@@ -80,7 +81,7 @@ import com.polya.app.ui.theme.P
     }
     if(confirm)AlertDialog(onDismissRequest={confirm=false},title={T("Книга прочитана?",20,true)},
         text={T("Можно отметить и книгу, прочитанную на бумаге или в другом приложении.",15,false,P.Muted)},
-        confirmButton={TextButton(onClick={confirm=false;vm.markRead(book);vm.startReview(book)}){T("Да, прочитал",15,true,P.Accent)}},
+        confirmButton={TextButton(onClick={confirm=false;vm.markRead(book);if(openEditor)vm.startReview(book)}){T("Да, прочитал",15,true,P.Accent)}},
         dismissButton={TextButton(onClick={confirm=false}){T("Отмена",15,false,P.Muted)}})
 }
 @Composable fun ReviewAuthor(review:Review,showScore:Boolean=false){

@@ -52,9 +52,15 @@ import java.io.File
         }catch(e:CancellationException){throw e}catch(_:Exception){error=true}
     }
     val owner=LocalLifecycleOwner.current
+    val pageReady by rememberUpdatedState(image!=null)
+    LaunchedEffect(owner,book.id,settings){
+        if(!settings)owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+            while(true){delay(5_000);if(pageReady)vm.tickReading(5)}
+        }
+    }
     LaunchedEffect(owner,s.chapter,image!=null,settings){
         if(image!=null&&!settings)owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
-            while(true){delay(10_000);vm.tickReading(10,listOf(ReadingSegment("${book.id}:pdf:${s.chapter}",250)))}
+            while(true){delay(10_000);vm.tickReading(0,listOf(ReadingSegment("${book.id}:pdf:${s.chapter}",250)))}
         }
     }
     Column(Modifier.fillMaxSize().background(colors.bg)){

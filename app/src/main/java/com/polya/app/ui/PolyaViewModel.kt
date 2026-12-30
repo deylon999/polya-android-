@@ -42,7 +42,9 @@ data class AppState(
     val myDrafts get()=local.drafts.filter{it.scope.isBlank() || (dictionarySettings.configured&&it.scope==reviewScope(dictionarySettings))}
     val fontSize get()=local.reader.fontSize
     val books get() = Demo.books + local.books
-    val selectedBook get() = books.firstOrNull{it.id==selectedBookId} ?: Demo.books.first()
+    val selectedBook get() = books.firstOrNull{it.id==selectedBookId}
+        ?: myDrafts.firstOrNull{it.bookId==selectedBookId}?.let{Book(it.bookId,it.bookTitle,it.bookAuthor,it.bookAuthor)}
+        ?: Demo.books.first()
 }
 class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
     private val _state=MutableStateFlow(AppState())
@@ -228,8 +230,8 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
         }
     }
     fun startReview(book:Book){
-        if(book.id !in _state.value.local.finished){note("Сначала отметь книгу прочитанной.");return}
         val d=_state.value.myDrafts.firstOrNull{it.bookId==book.id}
+        if(book.id !in _state.value.local.finished && (d==null||d.revision==0)){note("Сначала отметь книгу прочитанной.");return}
         if(d?.status==ReviewStatus.APPROVED){go(Screen.DRAFTS);return}
         _state.update{it.copy(selectedBookId=book.id,reviewEditingId=d?.id)}
         go(Screen.EDITOR)
@@ -251,12 +253,15 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
             finally{_state.update{it.copy(reviewBusy=false)}}
         }
     }
+    private fun afterSubmit(){
+        _state.update{it.copy(screen=Screen.DRAFTS,reviewEditingId=null,backStack=it.backStack.dropLastWhile{screen->screen==Screen.DRAFTS})}
+    }
     fun submit(rating:Int,title:String,body:String,spoilers:Boolean){
         val s=_state.value;val book=s.selectedBook
         if(s.reviewBusy)return
-        if(book.id !in s.local.finished){note("Сначала отметь книгу прочитанной.");return}
-        if(title.isBlank()||body.isBlank()){note("Добавь заголовок и текст рецензии.");return}
         val old=s.myDrafts.firstOrNull{it.bookId==book.id}
+        if(book.id !in s.local.finished&&(old==null||old.revision==0)){note("Сначала отметь книгу прочитанной.");return}
+        if(title.isBlank()||body.isBlank()){note("Добавь заголовок и текст рецензии.");return}
         if(old?.status==ReviewStatus.APPROVED){note("Опубликованную рецензию изменить нельзя.");return}
         val config=s.dictionarySettings
         if(old!=null&&old.scope.isNotBlank()&&(!config.configured||old.scope!=reviewScope(config))){
@@ -264,19 +269,21 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
         }
         val draft=(old?:ReviewDraft(book.id,rating,title,body,spoilers)).copy(rating=rating.coerceIn(0,100),title=title.trim(),body=body.trim(),spoilers=spoilers,bookTitle=book.title,bookAuthor=book.author,timestamp=System.currentTimeMillis())
         fun store(d:ReviewDraft)=write{it.copy(drafts=listOf(d)+it.drafts.filter{r->r.id!=d.id})}
-        if(config.accountId.isBlank()){store(draft);note("Черновик сохранён. Подключи сервер для отправки.");go(Screen.DRAFTS);return}
+        if(config.accountId.isBlank()){store(draft);note("Черновик сохранён. Подключи сервер для отправки.");afterSubmit();return}
         // Store a stable ID before the first network attempt, so retries cannot create duplicates.
         if(old==null||old.status==ReviewStatus.DRAFT){
             store(draft.copy(scope=reviewScope(config)));_state.update{it.copy(reviewEditingId=draft.id)}
         }
         _state.update{it.copy(reviewBusy=true)}
         viewModelScope.launch{
+            var refresh=false
             try{
                 val result=reviews.submit(config,draft)
-                store(result);note("Рецензия на модерации.");go(Screen.DRAFTS)
+                store(result);note("Рецензия на модерации.");afterSubmit()
             }catch(e:CancellationException){throw e}
-            catch(e:Exception){note(e.message?:"Не удалось отправить. Проверь подключение.")}
+            catch(e:Exception){note(e.message?:"Не удалось отправить. Проверь подключение.");refresh=true}
             finally{_state.update{it.copy(reviewBusy=false)}}
+            if(refresh)refreshReviews()
         }
     }
     fun import(uri:Uri){

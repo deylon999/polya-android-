@@ -27,7 +27,7 @@ object Fb2Parser {
                             captureDepth=x.depth;capture=x.name;buffer.clear()
                         }
                     }
-                    XmlPullParser.TEXT,XmlPullParser.CDSECT -> if(captureDepth>0)buffer.append(x.text)
+                    XmlPullParser.TEXT,XmlPullParser.CDSECT,XmlPullParser.ENTITY_REF -> if(captureDepth>0)buffer.append(x.text.orEmpty())
                     XmlPullParser.END_TAG -> {
                         if(captureDepth==x.depth){
                             val value=buffer.toString().trim()
