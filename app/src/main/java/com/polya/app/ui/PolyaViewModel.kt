@@ -11,6 +11,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import java.time.LocalDate
 
@@ -21,6 +23,9 @@ data class AppState(
     val selectedBookId:String="rem",
     val chapters:List<Chapter> = Demo.sample,
     val chapter:Int=0,
+    val readingIndex:ReadingIndex=ReadingIndex.from(Demo.sample),
+    val readerJump:Long=0,
+    val readerHighlight:String="",
     val word:Word?=null,
     val wordQuery:WordQuery?=null,
     val wordStatus:WordStatus=WordStatus.READY,
@@ -39,7 +44,7 @@ data class AppState(
     val pdfPath:String="",
     val published:List<ReviewDraft> = emptyList()
 ) {
-    val myDrafts get()=local.drafts.filter{it.scope.isBlank() || (dictionarySettings.configured&&it.scope==reviewScope(dictionarySettings))}
+    val myDrafts by lazy { canonicalReviews(local.drafts.filter{it.scope.isBlank() || (dictionarySettings.configured&&it.scope==reviewScope(dictionarySettings))}) }
     val fontSize get()=local.reader.fontSize
     val books get() = Demo.books + local.books
     val selectedBook get() = books.firstOrNull{it.id==selectedBookId}
@@ -60,7 +65,7 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
                     catch(_:Exception){note("Не удалось открыть личный словарь.");emptyList()}
                 val settings=try{repo.dictionaryConfig.load()}catch(e:CancellationException){throw e}
                     catch(_:Exception){DictionarySettings()}
-                _state.update { it.copy(local=data,vocabulary=saved,dictionarySettings=settings,ready=true) }
+                _state.update { it.copy(local=data,vocabulary=saved,dictionarySettings=settings,ready=true) };repo.save(data)
             } catch(e:CancellationException){throw e}
             catch(e:Exception){_state.update{it.copy(ready=true,message="Не удалось загрузить локальные данные.")}}
         }
@@ -86,7 +91,8 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
             runCatching{repo.chapters(book)}.onSuccess { chapters ->
                 if(chapters.isEmpty()){note("Эта книга не содержит доступного текста.");_state.update{it.copy(busy=false)};return@onSuccess}
                 val position=_state.value.local.positions[book.id] ?: Position()
-                _state.update{it.copy(chapters=chapters,chapter=position.chapter.coerceIn(0,chapters.lastIndex),busy=false)}
+                val index=withContext(Dispatchers.Default){ReadingIndex.from(chapters)}
+                _state.update{it.copy(chapters=chapters,readingIndex=index,chapter=position.chapter.coerceIn(0,chapters.lastIndex),readerHighlight="",readerJump=it.readerJump+1,busy=false)}
                 go(Screen.READER)
                 if(word!=null)_state.update{it.copy(word=word)}
             }.onFailure { _state.update{it.copy(busy=false)};note("Не удалось открыть книгу.") }
@@ -95,12 +101,48 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
     fun markRead(book:Book){write{it.copy(finished=it.finished+book.id,want=it.want-book.id)}}
     fun finish(book:Book){markRead(book);tab(Screen.LIBRARY);shelf(Shelf.FINISHED);note("Книга отмечена как прочитанная.")}
     fun nextChapter(delta:Int){
-        val s=_state.value;val next=(s.chapter+delta).coerceIn(0,s.chapters.lastIndex)
-        if(next!=s.chapter){closeWord();savePosition(Position(next));_state.update{it.copy(chapter=next)}}
+        val s=_state.value;val next=s.chapter+delta
+        if(next in s.chapters.indices)jumpReading(next,0)
+    }
+    fun jumpReading(chapter:Int,paragraph:Int=0,offset:Int=0,highlight:String=""){
+        val s=_state.value
+        if(s.screen==Screen.PDF_READER){
+            val n=chapter.coerceIn(0,(s.selectedBook.chapterCount-1).coerceAtLeast(0))
+            savePosition(Position(n,progressPermille=(n+1)*1000/s.selectedBook.chapterCount.coerceAtLeast(1)))
+            _state.update{it.copy(chapter=n,readerJump=it.readerJump+1)};return
+        }
+        if(chapter !in s.chapters.indices)return
+        closeWord()
+        val p=paragraph.coerceIn(0,s.chapters[chapter].paragraphs.size+1)
+        savePosition(Position(chapter,p,offset.coerceAtLeast(0),s.readingIndex.progress(chapter,p)))
+        _state.update{it.copy(chapter=chapter,readerJump=it.readerJump+1,readerHighlight=highlight)}
     }
     fun savePosition(position:Position){val id=_state.value.selectedBookId
         if(_state.value.local.positions[id]!=position)write{it.copy(positions=it.positions+(id to position))}
     }
+    fun saveReaderPosition(bookId:String,jump:Long,position:Position){
+        val s=_state.value
+        if(s.screen==Screen.READER&&s.selectedBookId==bookId&&s.readerJump==jump&&s.chapter==position.chapter)savePosition(position)
+    }
+    fun toggleReaderBookmark(position:Position){
+        val s=_state.value;val book=s.selectedBook
+        val existing=s.local.readerMarks.firstOrNull{it.bookId==book.id&&it.chapter==position.chapter&&it.paragraph==position.paragraph&&it.quote.isBlank()}
+        if(existing!=null){removeReaderMark(existing.id);note("Закладка удалена.");return}
+        val label=if(book.format==BookFormat.PDF)"Страница ${position.chapter+1}" else s.chapters.getOrNull(position.chapter)?.title.orEmpty()
+        write{it.copy(readerMarks=listOf(ReaderMark(bookId=book.id,chapter=position.chapter,paragraph=position.paragraph,offset=position.offset,label=label))+it.readerMarks)}
+        note("Закладка добавлена.")
+    }
+    fun saveQuote(chapter:Int,paragraph:Int,quote:String){
+        val s=_state.value
+        if(s.local.readerMarks.any{it.bookId==s.selectedBookId&&it.chapter==chapter&&it.paragraph==paragraph&&it.quote==quote}){note("Цитата уже сохранена.");return}
+        write{it.copy(readerMarks=listOf(ReaderMark(bookId=s.selectedBookId,chapter=chapter,paragraph=paragraph,label=s.chapters[chapter].title,quote=quote.take(1800)))+it.readerMarks)}
+        note("Цитата сохранена.")
+    }
+    fun removeReaderMark(id:String)=write{it.copy(readerMarks=it.readerMarks.filter{mark->mark.id!=id})}
+    fun changeMargin(delta:Int)=write{it.copy(reader=it.reader.copy(margin=(it.reader.margin+delta).coerceIn(12,40)))}
+    fun readerFont(font:ReaderFont)=write{it.copy(reader=it.reader.copy(font=font))}
+    fun readerMode(mode:ReaderMode)=write{it.copy(reader=it.reader.copy(mode=mode))}
+    fun invertPdf()=write{it.copy(reader=it.reader.copy(invertPdf=!it.reader.invertPdf))}
     private fun cancelLookup(){lookupGeneration++;lookupJob?.cancel();lookupJob=null}
     fun closeWord(){cancelLookup();_state.update{it.copy(word=null,wordQuery=null,wordNotice=null,wordStatus=WordStatus.READY)}}
     fun openSavedWord(word:Word){
@@ -192,10 +234,7 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
         val date=LocalDate.now().toString()
         data.copy(goal=g,days=if(g.achieved(data.seconds[date]?:0,data.units[date]?:0))data.days+date else data.days)
     }
-    fun pdfPage(delta:Int){
-        val s=_state.value;val n=(s.chapter+delta).coerceIn(0,s.selectedBook.chapterCount-1)
-        if(n!=s.chapter){savePosition(Position(n,progressPermille=(n+1)*1000/s.selectedBook.chapterCount));_state.update{it.copy(chapter=n)}}
-    }
+    fun pdfPage(delta:Int){val s=_state.value;jumpReading(s.chapter+delta)}
     private val reviews=ReviewClient()
     private val accounts=AccountClient()
     fun authenticate(endpoint:String,email:String,password:String,register:Boolean){
@@ -229,10 +268,13 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
             finally{_state.update{it.copy(savingDictionarySettings=false)}}
         }
     }
+    fun viewReview(book:Book,draft:ReviewDraft){
+        _state.update{it.copy(selectedBookId=book.id,reviewEditingId=draft.id)};go(Screen.EDITOR)
+    }
     fun startReview(book:Book){
         val d=_state.value.myDrafts.firstOrNull{it.bookId==book.id}
-        if(book.id !in _state.value.local.finished && (d==null||d.revision==0)){note("Сначала отметь книгу прочитанной.");return}
-        if(d?.status==ReviewStatus.APPROVED){go(Screen.DRAFTS);return}
+        if(book.id !in _state.value.local.finished && d==null){note("Сначала отметь книгу прочитанной.");return}
+        if(d?.status==ReviewStatus.APPROVED){note("Опубликованную рецензию изменить нельзя.");go(Screen.DRAFTS);return}
         _state.update{it.copy(selectedBookId=book.id,reviewEditingId=d?.id)}
         go(Screen.EDITOR)
     }
@@ -245,7 +287,8 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
                 val published=reviews.published(s.dictionarySettings)
                 val ids=remote.map{it.id}.toSet()
                 if(_state.value.dictionarySettings==s.dictionarySettings){
-                    write{data->data.copy(drafts=(remote+data.drafts.filter{it.id !in ids}).sortedByDescending{it.timestamp})}
+                    write{data->data.copy(drafts=(remote+data.drafts.filter{it.id !in ids && remote.none{r->r.bookId==it.bookId&&r.scope==it.scope}}).sortedByDescending{it.timestamp})}
+                    if(_state.value.screen==Screen.EDITOR){val active=_state.value.myDrafts.firstOrNull{it.bookId==_state.value.selectedBookId};if(active!=null)_state.update{it.copy(reviewEditingId=active.id)}}
                     _state.update{it.copy(published=published)}
                 }
             }catch(e:CancellationException){throw e}
@@ -260,7 +303,7 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
         val s=_state.value;val book=s.selectedBook
         if(s.reviewBusy)return
         val old=s.myDrafts.firstOrNull{it.bookId==book.id}
-        if(book.id !in s.local.finished&&(old==null||old.revision==0)){note("Сначала отметь книгу прочитанной.");return}
+        if(book.id !in s.local.finished&&(old==null||(old.revision==0&&s.dictionarySettings.accountId.isNotBlank()))){note("Сначала отметь книгу прочитанной.");return}
         if(title.isBlank()||body.isBlank()){note("Добавь заголовок и текст рецензии.");return}
         if(old?.status==ReviewStatus.APPROVED){note("Опубликованную рецензию изменить нельзя.");return}
         val config=s.dictionarySettings
@@ -268,7 +311,7 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
             note("Для изменения подключи тот же сервер и код доступа.");return
         }
         val draft=(old?:ReviewDraft(book.id,rating,title,body,spoilers)).copy(rating=rating.coerceIn(0,100),title=title.trim(),body=body.trim(),spoilers=spoilers,bookTitle=book.title,bookAuthor=book.author,timestamp=System.currentTimeMillis())
-        fun store(d:ReviewDraft)=write{it.copy(drafts=listOf(d)+it.drafts.filter{r->r.id!=d.id})}
+        fun store(d:ReviewDraft)=write{it.copy(drafts=listOf(d)+it.drafts.filter{r->r.id!=d.id && !(r.bookId==d.bookId&&r.scope==d.scope)})}
         if(config.accountId.isBlank()){store(draft);note("Черновик сохранён. Подключи сервер для отправки.");afterSubmit();return}
         // Store a stable ID before the first network attempt, so retries cannot create duplicates.
         if(old==null||old.status==ReviewStatus.DRAFT){
@@ -291,8 +334,9 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
         _state.update{it.copy(busy=true)}
         viewModelScope.launch {
             runCatching{repo.importEpub(uri)}.onSuccess { book ->
-                write{it.copy(books=it.books+book)};_state.update{it.copy(busy=false,shelf=Shelf.READING)}
-                tab(Screen.LIBRARY);note("Книга добавлена.")
+                val exists=_state.value.local.books.any{it.id==book.id}
+                write{it.copy(books=(it.books+book).distinctBy{b->b.id})};_state.update{it.copy(busy=false,shelf=Shelf.READING)}
+                tab(Screen.LIBRARY);note(if(exists)"Эта книга уже в библиотеке." else "Книга добавлена.")
             }.onFailure { e -> _state.update{it.copy(busy=false)};note(e.message?.take(160) ?: "Не удалось импортировать книгу.") }
         }
     }

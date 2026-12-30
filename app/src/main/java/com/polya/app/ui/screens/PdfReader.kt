@@ -14,6 +14,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
@@ -22,6 +24,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.polya.app.R
 import com.polya.app.data.ReadingSegment
+import com.polya.app.data.Position
 import com.polya.app.ui.*
 import com.polya.app.ui.theme.*
 import kotlinx.coroutines.*
@@ -30,6 +33,9 @@ import java.io.File
 @Composable fun PdfReader(s:AppState,vm:PolyaViewModel){
     val book=s.selectedBook;val colors=readerPalette(s.local.reader.theme)
     var settings by remember{mutableStateOf(false)}
+    var panel by remember{mutableStateOf<ReaderPanel?>(null)}
+    val paused=settings||panel!=null
+    val bookmarked=s.local.readerMarks.any{it.bookId==book.id&&it.chapter==s.chapter&&it.quote.isBlank()}
     var image by remember(s.pdfPath,s.chapter){mutableStateOf<Bitmap?>(null)}
     var error by remember(s.pdfPath,s.chapter){mutableStateOf(false)}
     var scale by remember(s.chapter){mutableFloatStateOf(1f)}
@@ -53,13 +59,13 @@ import java.io.File
     }
     val owner=LocalLifecycleOwner.current
     val pageReady by rememberUpdatedState(image!=null)
-    LaunchedEffect(owner,book.id,settings){
-        if(!settings)owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+    LaunchedEffect(owner,book.id,paused){
+        if(!paused)owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
             while(true){delay(5_000);if(pageReady)vm.tickReading(5)}
         }
     }
-    LaunchedEffect(owner,s.chapter,image!=null,settings){
-        if(image!=null&&!settings)owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
+    LaunchedEffect(owner,s.chapter,image!=null,paused){
+        if(image!=null&&!paused)owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED){
             while(true){delay(10_000);vm.tickReading(0,listOf(ReadingSegment("${book.id}:pdf:${s.chapter}",250)))}
         }
     }
@@ -70,14 +76,23 @@ import java.io.File
             val bitmap=image
             if(bitmap!=null)Image(bitmap.asImageBitmap(),"Страница ${s.chapter+1}",Modifier.fillMaxSize().transformable(transform).graphicsLayer{
                 scaleX=scale;scaleY=scale;translationX=pan.x.coerceIn(-limitX,limitX);translationY=pan.y.coerceIn(-limitY,limitY)
-            },contentScale=ContentScale.Fit)
+            },contentScale=ContentScale.Fit,colorFilter=if(s.local.reader.invertPdf)ColorFilter.colorMatrix(ColorMatrix(floatArrayOf(-1f,0f,0f,0f,255f,0f,-1f,0f,0f,255f,0f,0f,-1f,0f,255f,0f,0f,0f,1f,0f))) else null)
             else T(if(error)"Не удалось открыть страницу." else "Загрузка…",15,false,colors.ink)
         }
-        Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+        Rule(colors.line)
+        Row(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly){
+            IconAction(R.drawable.ic_minus,"Уменьшить страницу",{scale=(scale-.25f).coerceAtLeast(1f);if(scale==1f)pan=Offset.Zero},colors.ink)
+            T("${(scale*100).toInt()}%",13,true,colors.ink)
+            IconAction(R.drawable.ic_plus,"Увеличить страницу",{scale=(scale+.25f).coerceAtMost(4f)},colors.ink)
+            ReaderTool(if(bookmarked)R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark,"Закладка",colors){vm.toggleReaderBookmark(Position(s.chapter))}
+            ReaderTool(R.drawable.ic_book,"Сохранённые",colors){panel=ReaderPanel.MARKS}
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
             PButton("Назад",{vm.pdfPage(-1)},Modifier.weight(1f),enabled=s.chapter>0,paper=colors.light)
-            T("${s.chapter+1} / ${book.chapterCount}",14,true,colors.ink)
+            PButton("${s.chapter+1} / ${book.chapterCount}",{panel=ReaderPanel.CONTENTS},height=43,secondary=true,paper=colors.light)
             PButton(if(s.chapter==book.chapterCount-1)"Прочитано" else "Далее",{if(s.chapter==book.chapterCount-1)vm.finish(book) else vm.pdfPage(1)},Modifier.weight(1f),paper=colors.light)
         }
     }
+    panel?.let{ReaderNavigator(s,vm,it){panel=null}}
     if(settings)ReaderSettingsDialog(s,vm,false){settings=false}
 }

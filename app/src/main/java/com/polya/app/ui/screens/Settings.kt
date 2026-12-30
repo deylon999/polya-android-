@@ -51,8 +51,12 @@ import com.polya.app.ui.theme.*
     if(reflow){
         SpacerH(14);T("Размер текста",14,true);Stepper("${p.fontSize}",{vm.changeFont(-1)},{vm.changeFont(1)})
         SpacerH(10);T("Межстрочный интервал",14,true);Stepper("${p.spacing}%",{vm.changeSpacing(-10)},{vm.changeSpacing(10)})
-    }else{SpacerH(12);T("PDF сохраняет исходную вёрстку: можно увеличивать страницу, но не менять размер букв.",13,false,P.Muted,lineHeight=19)}
+        SpacerH(10);T("Поля",14,true);Stepper("${p.margin}",{vm.changeMargin(-4)},{vm.changeMargin(4)})
+        SpacerH(12);T("Шрифт",14,true);SpacerH(8);Tabs(ReaderFont.entries.map{it.label},p.font.ordinal,{vm.readerFont(ReaderFont.entries[it])},gap=8)
+        SpacerH(12);T("Чтение",14,true);SpacerH(8);Tabs(ReaderMode.entries.map{it.label},p.mode.ordinal,{vm.readerMode(ReaderMode.entries[it])},gap=8)
+    }else{SpacerH(12);PButton(if(p.invertPdf)"Инверсия PDF: вкл." else "Инверсия PDF: выкл.",vm::invertPdf,Modifier.fillMaxWidth(),secondary=true)
+        SpacerH(12);T("PDF сохраняет исходную вёрстку: можно увеличивать страницу, но не менять размер букв.",13,false,P.Muted,lineHeight=19)}
 }
 @Composable fun ReaderSettingsDialog(s:AppState,vm:PolyaViewModel,reflow:Boolean,onDismiss:()->Unit){
-    AlertDialog(onDismissRequest=onDismiss,title={T("Оформление",21,true)},text={Column{ReaderOptions(s,vm,reflow)}},confirmButton={TextButton(onClick=onDismiss){T("Готово",15,true,P.Accent)}})
+    AlertDialog(onDismissRequest=onDismiss,title={T("Оформление",21,true)},text={Column(Modifier.heightIn(max=540.dp).verticalScroll(rememberScrollState())){ReaderOptions(s,vm,reflow)}},confirmButton={TextButton(onClick=onDismiss){T("Готово",15,true,P.Accent)}})
 }

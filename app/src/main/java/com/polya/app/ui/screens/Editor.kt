@@ -1,6 +1,9 @@
 package com.polya.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,10 +47,10 @@ import androidx.lifecycle.repeatOnLifecycle
 @Composable fun Editor(s:AppState,vm:PolyaViewModel){
     val book=s.selectedBook
     val draft=s.myDrafts.firstOrNull{it.id==s.reviewEditingId}
-    var score by rememberSaveable(book.id){mutableIntStateOf(draft?.rating?:50)}
-    var title by rememberSaveable(book.id){mutableStateOf(draft?.title?:"")}
-    var body by rememberSaveable(book.id){mutableStateOf(draft?.body?:"")}
-    var spoiler by rememberSaveable(book.id){mutableStateOf(draft?.spoilers?:false)}
+    var score by rememberSaveable(book.id,draft?.id,draft?.revision){mutableIntStateOf(draft?.rating?:50)}
+    var title by rememberSaveable(book.id,draft?.id,draft?.revision){mutableStateOf(draft?.title?:"")}
+    var body by rememberSaveable(book.id,draft?.id,draft?.revision){mutableStateOf(draft?.body?:"")}
+    var spoiler by rememberSaveable(book.id,draft?.id,draft?.revision){mutableStateOf(draft?.spoilers?:false)}
     val locked=draft?.status==ReviewStatus.APPROVED
     if(locked){
         Column(Modifier.fillMaxSize()){
@@ -69,6 +72,11 @@ import androidx.lifecycle.repeatOnLifecycle
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(P.Surface).padding(10.dp),verticalAlignment=Alignment.CenterVertically){
                 Cover(book,39.dp,54.dp);SpacerW(13)
                 Column(Modifier.weight(1f)){T(book.title,16,true,lineHeight=22);T(book.author,13,false,P.Muted,lineHeight=19)}
+            }
+            if(draft!=null){SpacerH(12);ReviewStatusPill(draft.status)}
+            if(book.id !in s.local.finished && (draft?.revision?:0)==0 && s.dictionarySettings.accountId.isNotBlank()){
+                SpacerH(12);PButton("Подтвердить прочтение",{vm.markRead(book)},Modifier.fillMaxWidth(),secondary=true)
+                SpacerH(5);T("Для отправки на модерацию нужна отметка о прочтении.",12,false,P.Muted,lineHeight=17)
             }
             SpacerH(23);T("Твоя оценка",16,true,lineHeight=22)
             SpacerH(8)
@@ -116,6 +124,17 @@ import androidx.lifecycle.repeatOnLifecycle
         }
     }
 }
+@Composable fun ReviewStatusPill(status:ReviewStatus){
+    val (bg,fg)=when(status){
+        ReviewStatus.DRAFT -> Color(0xFF2B3038) to P.Muted
+        ReviewStatus.PENDING -> Color(0xFF29394B) to Color(0xFFB4C7E4)
+        ReviewStatus.APPROVED -> Color(0xFF20392F) to Color(0xFFA8D7BC)
+        ReviewStatus.REJECTED -> Color(0xFF422F35) to Color(0xFFE6AAB5)
+    }
+    Row(Modifier.clip(RoundedCornerShape(8.dp)).background(bg).padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+        Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(fg));SpacerW(6);T(status.label,12,true,fg,lineHeight=16)
+    }
+}
 @Composable fun Drafts(s:AppState,vm:PolyaViewModel){
     val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(s.dictionarySettings,owner){
@@ -125,21 +144,39 @@ import androidx.lifecycle.repeatOnLifecycle
     }
     Column(Modifier.fillMaxSize()){
         Header("Мои рецензии",vm::back,R.drawable.ic_more,"Обновить статус",{vm.refreshReviews()})
-        Column(Modifier.padding(horizontal=24.dp)){
-            PButton(if(s.dictionarySettings.accountId.isNotBlank())"Обновить статус" else "Подключить аккаунт",{if(s.dictionarySettings.accountId.isNotBlank())vm.refreshReviews() else vm.go(Screen.ACCOUNT)},Modifier.fillMaxWidth(),secondary=true,enabled=!s.reviewBusy)
+        Row(Modifier.fillMaxWidth().padding(horizontal=24.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically){
+            Column(Modifier.weight(1f)){
+                T("${s.myDrafts.size} рецензий",16,true)
+                T("Одна рецензия на книгу",12,false,P.Muted,lineHeight=17)
+            }
+            if(s.dictionarySettings.accountId.isBlank())PButton("Войти",{vm.go(Screen.ACCOUNT)},height=38,secondary=true)
+            else PButton(if(s.reviewBusy)"Обновляем…" else "Обновить",{vm.refreshReviews()},height=38,secondary=true,enabled=!s.reviewBusy)
         }
-        androidx.compose.foundation.lazy.LazyColumn(contentPadding=PaddingValues(24.dp)){
+        androidx.compose.foundation.lazy.LazyColumn(contentPadding=PaddingValues(start=24.dp,end=24.dp,top=12.dp,bottom=24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
             if(s.myDrafts.isEmpty())item { Empty("У тебя ещё нет рецензий.") }
-            items(s.myDrafts.size){i ->
-                val d=s.myDrafts[i];val book=s.books.firstOrNull{it.id==d.bookId} ?: if(d.revision>0)Book(d.bookId,d.bookTitle,d.bookAuthor,d.bookAuthor) else null
-                T(book?.title ?: d.bookTitle.ifBlank{"Книга"},14,false,P.Muted);SpacerH(8)
-                Row(verticalAlignment=Alignment.CenterVertically){T(d.title,19,true,modifier=Modifier.weight(1f));T(formatRating(d.rating),27,true,P.Accent)}
-                SpacerH(9);T(d.body,15,false,P.Muted,lineHeight=22)
-                SpacerH(10);T(d.status.label,13,true,P.Accent)
-                if(d.reason.isNotBlank()){SpacerH(5);T(d.reason,13,false,P.Muted)}
-                if(d.status==ReviewStatus.APPROVED){SpacerH(5);T("Оценка зафиксирована",12,false,P.Muted)}
-                else if(book!=null){SpacerH(10);PButton("Редактировать",{vm.startReview(book)},Modifier.fillMaxWidth(),secondary=true,enabled=!s.reviewBusy)}
-                SpacerH(19);Rule();SpacerH(19)
+            items(s.myDrafts,key={it.id}){d ->
+                val book=s.books.firstOrNull{it.id==d.bookId} ?: Book(d.bookId,d.bookTitle.ifBlank{"Книга"},d.bookAuthor,d.bookAuthor)
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(P.Surface).border(1.dp,P.Line,RoundedCornerShape(16.dp)).padding(15.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Cover(book,39.dp,54.dp);SpacerW(11)
+                        Column(Modifier.weight(1f)){T(book.title,14,true,lineHeight=19,maxLines=2);if(book.author.isNotBlank())T(book.author,12,false,P.Muted,lineHeight=17,maxLines=1)}
+                        Box(Modifier.clip(RoundedCornerShape(10.dp)).background(P.Dim).padding(horizontal=10.dp,vertical=7.dp)){
+                            T(formatRating(d.rating),27,true,P.Accent,lineHeight=32,spacing=-.7f)
+                        }
+                    }
+                    SpacerH(13);T(d.title,19,true,lineHeight=24)
+                    SpacerH(6);T(d.body,14,false,P.Muted,lineHeight=21,maxLines=4)
+                    SpacerH(13);ReviewStatusPill(d.status)
+                    when(d.status){
+                        ReviewStatus.DRAFT -> {SpacerH(7);T("Не отправлена на модерацию.",12,false,P.Muted,lineHeight=17)}
+                        ReviewStatus.PENDING -> {SpacerH(7);T("Можно изменить до завершения проверки.",12,false,P.Muted,lineHeight=17)}
+                        ReviewStatus.APPROVED -> {SpacerH(7);T("Оценка и текст зафиксированы.",12,false,P.Muted,lineHeight=17)}
+                        ReviewStatus.REJECTED -> if(d.reason.isNotBlank()){SpacerH(7);T(d.reason,13,false,Color(0xFFE6AAB5),lineHeight=19)}
+                    }
+                    SpacerH(13)
+                    PButton(if(d.status==ReviewStatus.APPROVED)"Посмотреть" else "Редактировать",
+                        {if(d.status==ReviewStatus.APPROVED)vm.viewReview(book,d) else vm.startReview(book)},Modifier.fillMaxWidth(),height=42,secondary=true,enabled=!s.reviewBusy)
+                }
             }
         }
     }

@@ -47,14 +47,60 @@ data class ReviewDraft(val bookId: String, val rating: Int, val title: String, v
 enum class ReviewStatus(val label:String) { DRAFT("Черновик"), PENDING("На модерации"), APPROVED("Опубликовано"), REJECTED("Отклонено") }
 enum class BookFormat { EPUB, FB2, PDF }
 enum class ReaderTheme(val label:String) { LIGHT("Светлая"), SEPIA("Бежевая"), DARK("Тёмная") }
-data class ReaderPreferences(val theme:ReaderTheme=ReaderTheme.LIGHT,val fontSize:Int=19,val spacing:Int=160)
+enum class ReaderMode(val label:String){ SCROLL("Прокрутка"), SCREEN("Перелистывание") }
+enum class ReaderFont(val label:String){ SERIF("С засечками"), SANS("Без засечек") }
+data class ReaderPreferences(val theme:ReaderTheme=ReaderTheme.LIGHT,val fontSize:Int=19,val spacing:Int=160,
+    val margin:Int=24,val font:ReaderFont=ReaderFont.SERIF,val mode:ReaderMode=ReaderMode.SCROLL,val invertPdf:Boolean=false)
+data class ReaderMark(val id:String=java.util.UUID.randomUUID().toString(),val bookId:String,val chapter:Int,val paragraph:Int,
+    val offset:Int=0,val label:String="",val quote:String="",val created:Long=System.currentTimeMillis())
+data class ReaderHit(val chapter:Int,val paragraph:Int,val snippet:String)
+fun canonicalReviews(reviews:List<ReviewDraft>):List<ReviewDraft> = reviews.groupBy{it.bookId}.values.map{group->
+    group.maxWith(compareBy<ReviewDraft>({it.revision>0},{it.revision},{it.timestamp},{it.id}))
+}.sortedByDescending{it.timestamp}
+fun matchingParagraphs(chapters:List<Chapter>,query:String,limit:Int=100):List<ReaderHit>{
+    val term=query.trim();if(term.length<2)return emptyList()
+    val result=mutableListOf<ReaderHit>()
+    chapters.forEachIndexed{ci,ch->ch.paragraphs.forEachIndexed{pi,paragraph->
+        val at=paragraph.indexOf(term,ignoreCase=true)
+        if(at>=0){
+            val start=(at-45).coerceAtLeast(0);val end=(at+term.length+85).coerceAtMost(paragraph.length)
+            result.add(ReaderHit(ci,pi+1,(if(start>0)"…" else "")+paragraph.substring(start,end)+(if(end<paragraph.length)"…" else "")))
+            if(result.size>=limit)return result
+        }
+    }}
+    return result
+}
+class ReadingIndex private constructor(private val prefixes:List<IntArray>,private val starts:IntArray,val totalWords:Int){
+    fun readWords(chapter:Int,lazyIndex:Int):Int{
+        val p=prefixes.getOrNull(chapter)?:return 0
+        return starts[chapter]+p[(lazyIndex-1).coerceIn(0,p.lastIndex)]
+    }
+    fun progress(chapter:Int,lazyIndex:Int)=((readWords(chapter,lazyIndex).toLong()*1000)/totalWords.coerceAtLeast(1)).toInt().coerceIn(0,1000)
+    companion object{
+        fun from(chapters:List<Chapter>):ReadingIndex{
+            var total=0;val starts=IntArray(chapters.size)
+            val cumulative=chapters.mapIndexed{ci,ch->
+                starts[ci]=total
+                IntArray(ch.paragraphs.size+1).apply{
+                    ch.paragraphs.forEachIndexed{i,p->this[i+1]=this[i]+readingUnits(p)}
+                    total+=last()
+                }
+            }
+            return ReadingIndex(cumulative,starts,total)
+        }
+    }
+}
 enum class GoalMode { MINUTES, PAGES }
 data class ReadingGoal(val mode:GoalMode=GoalMode.MINUTES,val amount:Int=10) {
     val target get()=amount * if(mode==GoalMode.MINUTES)60 else 250
     fun achieved(seconds:Int,units:Int)= (if(mode==GoalMode.MINUTES)seconds else units)>=target
 }
 data class ReadingSegment(val id:String,val units:Int)
-fun readingUnits(text:String)=text.trim().split(Regex("""\s+""")).count{it.any(Char::isLetterOrDigit)}
+fun readingUnits(text:String):Int{
+    var count=0;var word=false
+    for(c in text){if(c.isWhitespace()){if(word)count++;word=false}else if(c.isLetterOrDigit())word=true}
+    return count+if(word)1 else 0
+}
 
 enum class Shelf { READING, WANT, FINISHED }
 enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, WORD_DETAIL, PROFILE, DRAFTS, SETTINGS, PDF_READER, ACCOUNT }

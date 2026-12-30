@@ -31,6 +31,7 @@ data class LocalData(
     val bookmarks: Set<String> = emptySet(),
     val positions: Map<String,Position> = emptyMap(),
     val drafts: List<ReviewDraft> = emptyList(),
+    val readerMarks:List<ReaderMark> = emptyList(),
     val days: Set<String> = emptySet(),
     val seconds: Map<String,Int> = emptyMap(),
     val units:Map<String,Int> = emptyMap(),
@@ -55,40 +56,58 @@ class LocalRepository(context: Context) {
         val d = LocalData()
         val j = runCatching { JSONObject(prefs.getString("state","{}") ?: "{}") }.getOrElse { JSONObject() }
         fun set(key:String,default:Set<String>) = j.optJSONArray(key)?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet() } ?: default
-        val imports = directory.listFiles()?.filter { it.isDirectory }?.mapNotNull { folder ->
-            runCatching {
-                val m=JSONObject(File(folder,"meta.json").readText())
-                Book(folder.name,m.getString("title"),m.optString("author","Неизвестный автор"),
-                    m.optString("author",""),metadata="${m.optString("format","EPUB")} · личная книга",difficulty="",
-                    imported=true,description="Добавлена с устройства.",chapterCount=m.optInt("chapterCount"),format=runCatching{BookFormat.valueOf(m.optString("format","EPUB"))}.getOrDefault(BookFormat.EPUB))
-            }.getOrNull()
-        }?.sortedBy { it.title } ?: emptyList()
+        val imports = directory.listFiles()?.filter { it.isDirectory }?.mapNotNull{folder->runCatching{readBook(folder)}.getOrNull()}?.sortedBy{it.title}?:emptyList()
         val positions= j.optJSONObject("positions")?.let { p -> p.keys().asSequence().mapNotNull { k -> p.optJSONObject(k)?.let { k to Position(it.optInt("chapter"),it.optInt("paragraph"),it.optInt("offset"),it.optInt("progress")) } }.toMap() } ?: emptyMap()
         val drafts=j.optJSONArray("drafts")?.let { a -> (0 until a.length()).mapNotNull { n -> a.optJSONObject(n)?.let {
             ReviewDraft(it.optString("bookId"),it.optInt("rating"),it.optString("title"),it.optString("body"),it.optBoolean("spoilers"),it.optLong("timestamp"),it.optString("id","legacy-${it.optLong("timestamp")}-${it.optString("bookId")}"),
                 runCatching{ReviewStatus.valueOf(it.optString("status"))}.getOrDefault(ReviewStatus.DRAFT),it.optInt("revision"),it.optString("reason"),it.optString("scope"),it.optString("bookTitle"),it.optString("bookAuthor"))
         } } } ?: emptyList()
+        // Preserve the original migration data once, then retain only one active review per scope and book.
+        val uniqueDrafts=drafts.groupBy{it.scope}.values.flatMap(::canonicalReviews).sortedByDescending{it.timestamp}
+        if(uniqueDrafts.size<drafts.size && !prefs.contains("pre_unique_reviews_v1")){
+            prefs.edit().putString("pre_unique_reviews_v1",j.optJSONArray("drafts").toString()).commit()
+        }
+        val marks=j.optJSONArray("readerMarks")?.let{a->(0 until a.length()).mapNotNull{n->a.optJSONObject(n)?.let{
+            ReaderMark(it.optString("id"),it.optString("bookId"),it.optInt("chapter"),it.optInt("paragraph"),it.optInt("offset"),it.optString("label"),it.optString("quote"),it.optLong("created"))
+        }}}?:emptyList()
         val seconds=j.optJSONObject("seconds")?.let { s -> s.keys().asSequence().associateWith { s.optInt(it) } } ?: d.seconds
         d.copy(books=imports,savedWords=set("words",d.savedWords),want=set("want",d.want),finished=set("finished",d.finished),
-            likes=set("likes",d.likes),bookmarks=set("bookmarks",d.bookmarks),positions=positions,drafts=drafts,
+            likes=set("likes",d.likes),bookmarks=set("bookmarks",d.bookmarks),positions=positions,drafts=uniqueDrafts,readerMarks=marks,
             days=set("days",d.days),seconds=seconds,
             units=j.optJSONObject("units")?.let { u->u.keys().asSequence().associateWith{u.optInt(it)} }?:emptyMap(),
             segmentDate=j.optString("segmentDate"),segments=set("segments",emptySet()),
             goal=ReadingGoal(runCatching{GoalMode.valueOf(j.optString("goalMode"))}.getOrDefault(GoalMode.MINUTES),j.optInt("goalAmount",10).coerceIn(1,180)),
-            reader=ReaderPreferences(runCatching{ReaderTheme.valueOf(j.optString("theme"))}.getOrDefault(ReaderTheme.LIGHT),j.optInt("fontSize",19).coerceIn(14,32),j.optInt("spacing",160).coerceIn(120,200)))
+            reader=ReaderPreferences(runCatching{ReaderTheme.valueOf(j.optString("theme"))}.getOrDefault(ReaderTheme.LIGHT),j.optInt("fontSize",19).coerceIn(14,32),j.optInt("spacing",160).coerceIn(120,200),
+                j.optInt("margin",24).coerceIn(12,40),runCatching{ReaderFont.valueOf(j.optString("readerFont"))}.getOrDefault(ReaderFont.SERIF),
+                runCatching{ReaderMode.valueOf(j.optString("readerMode"))}.getOrDefault(ReaderMode.SCROLL),j.optBoolean("invertPdf")))
     }
     fun save(data:LocalData) { pending.trySend(data) }
     private fun persist(data:LocalData) {
         val pos=JSONObject(); data.positions.forEach { (k,v) -> pos.put(k,JSONObject().put("chapter",v.chapter).put("paragraph",v.paragraph).put("offset",v.offset).put("progress",v.progressPermille)) }
         val seconds=JSONObject();data.seconds.forEach { (k,v) -> seconds.put(k,v) }
         val drafts=JSONArray();data.drafts.forEach { drafts.put(JSONObject().put("bookId",it.bookId).put("rating",it.rating).put("title",it.title).put("body",it.body).put("spoilers",it.spoilers).put("timestamp",it.timestamp).put("id",it.id).put("status",it.status.name).put("revision",it.revision).put("reason",it.reason).put("scope",it.scope).put("bookTitle",it.bookTitle).put("bookAuthor",it.bookAuthor)) }
-        val j=JSONObject().put("words",JSONArray(data.savedWords.toList())).put("want",JSONArray(data.want.toList()))
+        val marks=JSONArray();data.readerMarks.forEach{marks.put(JSONObject().put("id",it.id).put("bookId",it.bookId).put("chapter",it.chapter).put("paragraph",it.paragraph).put("offset",it.offset).put("label",it.label).put("quote",it.quote).put("created",it.created))}
+        val j=JSONObject().put("readerMarks",marks).put("words",JSONArray(data.savedWords.toList())).put("want",JSONArray(data.want.toList()))
             .put("finished",JSONArray(data.finished.toList())).put("likes",JSONArray(data.likes.toList()))
             .put("bookmarks",JSONArray(data.bookmarks.toList())).put("positions",pos).put("drafts",drafts)
             .put("days",JSONArray(data.days.toList())).put("seconds",seconds)
             .put("units",JSONObject(data.units)).put("segmentDate",data.segmentDate).put("segments",JSONArray(data.segments.toList()))
-            .put("goalMode",data.goal.mode.name).put("goalAmount",data.goal.amount).put("theme",data.reader.theme.name).put("fontSize",data.reader.fontSize).put("spacing",data.reader.spacing)
+            .put("goalMode",data.goal.mode.name).put("goalAmount",data.goal.amount).put("theme",data.reader.theme.name).put("fontSize",data.reader.fontSize).put("spacing",data.reader.spacing).put("margin",data.reader.margin).put("readerFont",data.reader.font.name).put("readerMode",data.reader.mode.name).put("invertPdf",data.reader.invertPdf)
         prefs.edit().putString("state",j.toString()).apply()
+    }
+    private fun readBook(folder:File):Book{
+        val m=JSONObject(File(folder,"meta.json").readText())
+        val format=runCatching{BookFormat.valueOf(m.optString("format","EPUB"))}.getOrDefault(BookFormat.EPUB)
+        val author=m.optString("author","Неизвестный автор")
+        return Book(folder.name,m.getString("title"),author,author,metadata="${format.name} · личная книга",difficulty="",imported=true,
+            description="Добавлена с устройства.",chapterCount=m.optInt("chapterCount"),format=format)
+    }
+    private fun fileHash(file:File):String{
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use{input->
+            val buffer=ByteArray(32*1024);while(true){val n=input.read(buffer);if(n<0)break;digest.update(buffer,0,n)}
+        }
+        return digest.digest().joinToString(""){"%02x".format(it)}
     }
     suspend fun importEpub(uri:Uri): Book = withContext(Dispatchers.IO) {
         val fileName=app.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c -> if(c.moveToFirst()) c.getString(0) else null } ?: "Книга.epub"
@@ -103,6 +122,18 @@ class LocalRepository(context: Context) {
                     while(true){ val n=input.read(buf);if(n<0)break;total+=n;require(total<=64L*1024*1024){"Файл больше 64 МБ."};output.write(buf,0,n) }
                 }
             } ?: error("Не удалось открыть выбранный файл.")
+            val hash=fileHash(zip)
+            val duplicate=directory.listFiles()?.firstOrNull{other->
+                if(other==folder||!other.isDirectory)return@firstOrNull false
+                val source=File(other,"source.epub")
+                if(!source.exists()||source.length()!=zip.length())return@firstOrNull false
+                runCatching{
+                    val m=JSONObject(File(other,"meta.json").readText())
+                    val previous=m.optString("sha256").ifBlank{fileHash(source).also{m.put("sha256",it);File(other,"meta.json").writeText(m.toString())}}
+                    previous==hash
+                }.getOrDefault(false)
+            }
+            if(duplicate!=null){val existing=readBook(duplicate);folder.deleteRecursively();return@withContext existing}
             val format=when {
                 zip.inputStream().use{ val b=ByteArray(5);it.read(b);String(b,Charsets.US_ASCII)=="%PDF-" } -> BookFormat.PDF
                 fileName.endsWith(".fb2",true) || app.contentResolver.getType(uri)=="application/x-fictionbook+xml" -> BookFormat.FB2
@@ -114,11 +145,11 @@ class LocalRepository(context: Context) {
                     try { android.graphics.pdf.PdfRenderer(fd).use{it.pageCount} } catch(e:Exception){runCatching{fd.close()};throw e}
                 }
                 require(count in 1..5000){"PDF должен содержать от 1 до 5000 страниц."}
-                File(folder,"meta.json").writeText(JSONObject().put("title",fallback).put("author","Неизвестный автор").put("chapterCount",count).put("format",format.name).toString())
+                File(folder,"meta.json").writeText(JSONObject().put("title",fallback).put("author","Неизвестный автор").put("chapterCount",count).put("format",format.name).put("sha256",hash).toString())
                 return@withContext Book(id,fallback,"Неизвестный автор","",metadata="PDF · личная книга",difficulty="",description="Добавлена с устройства.",imported=true,chapterCount=count,format=format)
             }
             val content=if(format==BookFormat.FB2) Fb2Parser.parse(zip,fallback) else EpubParser.parse(zip,fallback)
-            val meta=JSONObject().put("title",content.first.first).put("author",content.first.second).put("chapterCount",content.second.size).put("format",format.name)
+            val meta=JSONObject().put("title",content.first.first).put("author",content.first.second).put("chapterCount",content.second.size).put("format",format.name).put("sha256",hash)
             File(folder,"meta.json").writeText(meta.toString())
             File(folder,"chapters.json").writeText(JSONArray(content.second.map { ch ->
                 JSONObject().put("title",ch.title).put("paragraphs",JSONArray(ch.paragraphs))
@@ -177,14 +208,19 @@ object EpubParser {
         require(!opfPath.startsWith("/") && opfPath.split('/').none{it==".."})
         val p=parser(z.read(opfPath))
         var title="";var author=""
-        val manifest=linkedMapOf<String,String>();val spine=mutableListOf<String>()
+        val manifest=linkedMapOf<String,String>();val spine=mutableListOf<String>();var navPath:String?=null;var ncxPath:String?=null
         while(p.eventType!=XmlPullParser.END_DOCUMENT){
             if(p.eventType==XmlPullParser.START_TAG) when(p.name){
                 "title" -> if(title.isEmpty()) title=p.nextText()
                 "creator" -> if(author.isEmpty()) author=p.nextText()
                 "item" -> {
                     val id=p.getAttributeValue(null,"id");val href=p.getAttributeValue(null,"href");val type=p.getAttributeValue(null,"media-type")
-                    if(id!=null && href!=null && type in listOf("application/xhtml+xml","text/html"))manifest[id]=resolve(opfPath,href)
+                    if(id!=null && href!=null && type in listOf("application/xhtml+xml","text/html")){
+                        val path=resolve(opfPath,href)
+                        manifest[id]=path
+                        if(p.getAttributeValue(null,"properties").orEmpty().split(Regex("""\s+""")).contains("nav"))navPath=path
+                    }
+                    if(href!=null&&type=="application/x-dtbncx+xml")ncxPath=resolve(opfPath,href)
                 }
                 "itemref" -> p.getAttributeValue(null,"idref")?.let { spine.add(it) }
             }
@@ -192,6 +228,26 @@ object EpubParser {
         }
         val paths=spine.mapNotNull(manifest::get).ifEmpty{manifest.values.toList()}.distinct()
         require(paths.size<=500){"В книге больше 500 разделов."}
+        val toc=linkedMapOf<String,String>()
+        navPath?.let{path->runCatching{
+            val nav=z.read(path).toString(Charsets.UTF_8)
+            val block=Regex("""(?is)<nav\b[^>]*(?:epub:type|role)\s*=\s*["'][^"']*(?:toc|doc-toc)[^"']*["'][^>]*>(.*?)</nav>""").find(nav)?.groupValues?.get(1)?:nav
+            Regex("""(?is)<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""").findAll(block).forEach{m->
+                val label=Html.fromHtml(m.groupValues[2],Html.FROM_HTML_MODE_LEGACY).toString().trim().take(120)
+                if(label.isNotBlank())runCatching{resolve(path,m.groupValues[1])}.getOrNull()?.let{toc.putIfAbsent(it,label)}
+            }
+        }}
+        ncxPath?.let{path->runCatching{
+            val nav=parser(z.read(path));var label=""
+            while(nav.eventType!=XmlPullParser.END_DOCUMENT){
+                if(nav.eventType==XmlPullParser.START_TAG)when(nav.name){
+                    "navPoint" -> label=""
+                    "text" -> label=nav.nextText().trim().take(120)
+                    "content" -> if(label.isNotBlank())nav.getAttributeValue(null,"src")?.let{src->runCatching{resolve(path,src)}.getOrNull()?.let{toc.putIfAbsent(it,label)}}
+                }
+                nav.next()
+            }
+        }}
         var total=0
         val chapters=paths.mapIndexedNotNull { i,path ->
             val raw=z.read(path); total+=raw.size
@@ -201,7 +257,9 @@ object EpubParser {
             val plain=Html.fromHtml(html,Html.FROM_HTML_MODE_LEGACY).toString()
             val paragraphs=plain.split(Regex("\\n+")).map(String::trim).filter(String::isNotBlank)
                 .flatMap { if(it.length<=1800) listOf(it) else it.chunked(1800) }
-            if(paragraphs.isEmpty())null else Chapter("ГЛАВА ${i+1}",paragraphs)
+            val heading=Regex("""(?is)<h[1-3]\b[^>]*>(.*?)</h[1-3]>""").find(html)?.groupValues?.get(1)
+                ?.let{Html.fromHtml(it,Html.FROM_HTML_MODE_LEGACY).toString().trim().take(120)}?.takeIf{it.isNotBlank()}
+            if(paragraphs.isEmpty())null else Chapter(toc[path]?:heading?:"РАЗДЕЛ ${i+1}",paragraphs)
         }
         require(chapters.isNotEmpty()){"В EPUB не найден читаемый текст."}
         (title.trim().take(200).ifBlank{fallback.take(200)} to author.trim().take(160).ifBlank{"Неизвестный автор"}) to chapters

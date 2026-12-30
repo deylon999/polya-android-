@@ -6,6 +6,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
@@ -69,7 +72,13 @@ class MainActivity:ComponentActivity(){
                             Screen.ACCOUNT -> AccountScreen(s,vm)
                         }
                     }
-                    SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(12.dp))
+                    SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(horizontal=16.dp,vertical=12.dp)){data->
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.Surface).border(1.dp,P.Line,RoundedCornerShape(14.dp)).padding(start=16.dp,end=6.dp,top=4.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically){
+                            Box(Modifier.size(7.dp).clip(RoundedCornerShape(4.dp)).background(P.Accent));SpacerW(10)
+                            T(data.visuals.message,14,true,P.Text,Modifier.weight(1f),lineHeight=20)
+                            IconAction(R.drawable.ic_close,"Закрыть уведомление",{data.dismiss()},P.Muted,18)
+                        }
+                    }
                     if(s.busy)Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha=.20f)),contentAlignment=Alignment.Center){
                         CircularProgressIndicator(color=P.Accent,modifier=Modifier.size(32.dp))
                     }

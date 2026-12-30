@@ -56,12 +56,12 @@ import com.polya.app.ui.theme.P
                 }
                 Row(horizontalArrangement=Arrangement.spacedBy(12.dp)){
                     PButton(if(book.id=="rem")"Продолжить" else "Читать",{vm.read(book)},Modifier.weight(1f))
-                    PButton(if(myReview!=null)"Моя рецензия" else "Оценить",{if(book.id in s.local.finished)vm.startReview(book) else {openEditor=true;confirm=true}},Modifier.weight(1f),secondary=true)
+                    PButton(if(myReview!=null)"Моя рецензия" else "Оценить",{if(myReview?.status==ReviewStatus.APPROVED)vm.viewReview(book,myReview) else if(myReview!=null||book.id in s.local.finished)vm.startReview(book) else {openEditor=true;confirm=true}},Modifier.weight(1f),secondary=true)
                 }
                 SpacerH(10)
                 if(book.id !in s.local.finished)PButton("Отметить прочитанной",{openEditor=false;confirm=true},Modifier.fillMaxWidth(),secondary=true)
                 else T("Прочитано",13,true,P.Accent)
-                if(myReview!=null){SpacerH(6);T(myReview.status.label,13,true,P.Accent)}
+                if(myReview!=null){SpacerH(8);ReviewStatusPill(myReview.status)}
                 SpacerH(24);Section("О книге");SpacerH(8);T(book.description,15,false,P.Muted,lineHeight=22)
                 SpacerH(19);Rule()
             }
