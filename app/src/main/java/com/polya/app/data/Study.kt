@@ -25,4 +25,4 @@ fun nextStudy(previous:StudyProgress,grade:StudyGrade,now:Long):StudyProgress{
     return previous.copy(level=level,dueAt=now+delay,attempts=previous.attempts+1)
 }
 fun dueStudy(words:List<Word>,progress:Map<String,StudyProgress>,now:Long):List<Word> =
-    words.filter{(progress[it.key]?.dueAt?:0)<=now}.sortedWith(compareBy({progress[it.key]?.dueAt?:0},{it.key}))
+    words.filter{(progress[it.key]?.dueAt?:0L)<=now}.sortedWith(compareBy({progress[it.key]?.dueAt?:0L},{it.key}))
