@@ -67,8 +67,10 @@ func TestCommunityPostgresIdentityAndUnifiedReviews(t *testing.T) {
 	profile := profileInput{Handle: "reader_" + randomHex(5), DisplayName: "Настоящий автор", Public: true}
 	require(call("PUT", "/v1/profiles/me", a, "", profile), 200)
 	id := randomHex(16)
-	in := reviewInput{ID: id, BookID: "rem", BookTitle: "Три товарища", BookAuthor: "Ремарк", Rating: 90, Title: "Review", Body: "Text", Read: true}
+	bookID := "test-" + randomHex(8)
+	in := reviewInput{ID: id, BookID: bookID, BookTitle: "Imported test book", BookAuthor: "Test author", Rating: 90, Title: "Review", Body: "Text", Read: true}
 	require(call("PUT", "/v1/reviews/mine", a, "", in), 200)
+	require(call("GET", "/api/books/"+bookID, "", "", nil), 404)
 	require(call("POST", "/api/reviews", a, "", map[string]any{}), 410)
 	require(call("POST", "/api/reviews/"+id+"/like", b, "", map[string]bool{"liked": true}), 404)
 	if _, err = p.db.Exec("UPDATE polya_users SET is_moderator=true WHERE id=$1", reader); err != nil {
@@ -77,18 +79,19 @@ func TestCommunityPostgresIdentityAndUnifiedReviews(t *testing.T) {
 	require(call("GET", "/api/admin/reviews", b, "", nil), 200)
 	require(call("POST", "/api/admin/reviews/"+id+"/approve", b, "", map[string]int{"revision": 2}), 409)
 	require(call("POST", "/api/admin/reviews/"+id+"/approve", b, "", map[string]int{"revision": 1}), 200)
+	require(call("GET", "/api/books/"+bookID, "", "", nil), 200)
 	require(call("POST", "/api/admin/reviews/"+id+"/reject", b, "", map[string]any{"revision": 2, "reason": "too late"}), 409)
 	w := call("GET", "/v1/reviews/published", "", "", nil)
 	require(w, 200)
 	if !strings.Contains(w.Body.String(), id) {
 		t.Fatal("v1 cannot see community moderation", w.Body.String())
 	}
-	w = call("GET", "/api/reviews?bookId=rem", b, "", nil)
+	w = call("GET", "/api/reviews?bookId="+bookID, b, "", nil)
 	require(w, 200)
 	if !strings.Contains(w.Body.String(), id) {
 		t.Fatal("community cannot see v1 submission", w.Body.String())
 	}
-	require(call("POST", "/api/ratings", a, "", map[string]any{"bookId": "rem", "value": 10}), 409)
+	require(call("POST", "/api/ratings", a, "", map[string]any{"bookId": bookID, "value": 10}), 409)
 	require(call("POST", "/api/reviews/"+id+"/like", b, author, map[string]bool{"liked": true}), 200)
 	require(call("POST", "/api/reviews/"+id+"/like", b, author, map[string]bool{"liked": true}), 200)
 	var count int
@@ -119,7 +122,7 @@ func TestCommunityPostgresIdentityAndUnifiedReviews(t *testing.T) {
 	if strings.Contains(w.Body.String(), id) {
 		t.Fatal("private follow feed")
 	}
-	w = call("GET", "/api/reviews?bookId=rem", "", "", nil)
+	w = call("GET", "/api/reviews?bookId="+bookID, "", "", nil)
 	require(w, 200)
 	if strings.Contains(w.Body.String(), author) {
 		t.Fatal("private author leaked")

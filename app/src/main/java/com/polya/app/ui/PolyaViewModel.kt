@@ -1401,6 +1401,11 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                 if (_state.value.dictionarySettings == s.dictionarySettings) {
                     write { data ->
                         data.copy(
+                            ratings =
+                                data.ratings +
+                                    remote
+                                        .filter { it.status == ReviewStatus.APPROVED }
+                                        .associate { it.bookId to it.rating },
                             drafts =
                                 (remote +
                                         data.drafts.filter {
@@ -1409,7 +1414,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                                                     r.bookId == it.bookId && r.scope == it.scope
                                                 }
                                         })
-                                    .sortedByDescending { it.timestamp }
+                                    .sortedByDescending { it.timestamp },
                         )
                     }
                     if (_state.value.screen == Screen.EDITOR) {

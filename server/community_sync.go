@@ -206,7 +206,7 @@ func (p *postgresStore) apiSync(w http.ResponseWriter, r *http.Request) {
 			}
 		case "rating":
 			var existing string
-			err = tx.QueryRowContext(ctx, "SELECT id FROM polya_books WHERE id=$1", id).Scan(&existing)
+			err = tx.QueryRowContext(ctx, "SELECT b.id FROM polya_books b WHERE "+publicBookFilter+" AND b.id=$1", id).Scan(&existing)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}

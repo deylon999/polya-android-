@@ -58,7 +58,7 @@ func (p *postgresStore) archiveLegacy(ctx context.Context, source, path string) 
 			if !reviewIDPattern.MatchString(b.ID) || !validText(b.Title, 250) || !validText(b.Author, 250) {
 				continue
 			}
-			if err = saveCatalogBook(ctx, tx, b, false); err != nil {
+			if err = saveCatalogBook(ctx, tx, b, false, false); err != nil {
 				return err
 			}
 		}

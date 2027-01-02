@@ -20,8 +20,10 @@ ALTER TABLE polya_users ADD COLUMN IF NOT EXISTS is_moderator boolean NOT NULL D
 CREATE TABLE IF NOT EXISTS polya_books (
     id text PRIMARY KEY,
     metadata jsonb NOT NULL,
-    canonical_key text NOT NULL
+    canonical_key text NOT NULL,
+    is_public boolean NOT NULL DEFAULT false
 );
+ALTER TABLE polya_books ADD COLUMN IF NOT EXISTS is_public boolean NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS polya_books_key ON polya_books(canonical_key);
 CREATE TABLE IF NOT EXISTS polya_ratings (
     user_id text NOT NULL REFERENCES polya_users(id) ON DELETE CASCADE,
@@ -90,18 +92,18 @@ func (p *postgresStore) initCommunity(ctx context.Context) error {
 	seed.seed()
 	for _, rec := range seed.data.Books {
 		b := rec.Book
-		if err := saveCatalogBook(ctx, p.db, b, false); err != nil {
+		if err := saveCatalogBook(ctx, p.db, b, false, true); err != nil {
 			return err
 		}
 	}
 	// Existing /v1 reviews may refer to imported titles absent from the seed.
-	_, err := p.db.ExecContext(ctx, `INSERT INTO polya_books(id,metadata,canonical_key)
-       SELECT DISTINCT ON (book_id) book_id,jsonb_build_object('id',book_id,'title',book_title,'author',book_author,'coverAuthor',book_author),lower(book_title)||'|'||lower(book_author)
+	_, err := p.db.ExecContext(ctx, `INSERT INTO polya_books(id,metadata,canonical_key,is_public)
+       SELECT DISTINCT ON (book_id) book_id,jsonb_build_object('id',book_id,'title',book_title,'author',book_author,'coverAuthor',book_author),lower(book_title)||'|'||lower(book_author),false
        FROM polya_reviews ORDER BY book_id,updated DESC ON CONFLICT(id) DO NOTHING`)
 	return err
 }
 
-func saveCatalogBook(ctx context.Context, db sqlRunner, b Book, replace bool) error {
+func saveCatalogBook(ctx context.Context, db sqlRunner, b Book, replace, public bool) error {
 	b.RatingTenths = nil
 	b.RatingsCount = 0
 	b.ReviewsCount = 0
@@ -109,16 +111,17 @@ func saveCatalogBook(ctx context.Context, db sqlRunner, b Book, replace bool) er
 	if err != nil {
 		return err
 	}
-	query := `INSERT INTO polya_books(id,metadata,canonical_key) VALUES($1,$2::jsonb,$3) ON CONFLICT(id) DO NOTHING`
+	query := `INSERT INTO polya_books(id,metadata,canonical_key,is_public) VALUES($1,$2::jsonb,$3,$4) ON CONFLICT(id) DO UPDATE SET is_public=polya_books.is_public OR excluded.is_public`
 	if replace {
-		query = `INSERT INTO polya_books(id,metadata,canonical_key) VALUES($1,$2::jsonb,$3) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,canonical_key=excluded.canonical_key`
+		query = `INSERT INTO polya_books(id,metadata,canonical_key,is_public) VALUES($1,$2::jsonb,$3,$4) ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata,canonical_key=excluded.canonical_key,is_public=excluded.is_public`
 	}
-	_, err = db.ExecContext(ctx, query, b.ID, string(raw), canonicalKey(b.Title, b.Author, b.ISBN))
+	_, err = db.ExecContext(ctx, query, b.ID, string(raw), canonicalKey(b.Title, b.Author, b.ISBN), public)
 	return err
 }
 
 // The approved review is authoritative over a standalone score. A user
 // contributes at most one score to a work, and pending reviews are not public.
+const publicBookFilter = `(b.is_public OR EXISTS(SELECT 1 FROM polya_reviews v WHERE v.book_id=b.id AND v.status='approved'))`
 const bookSelect = `SELECT b.id,b.metadata,coalesce(a.sum,0),coalesce(a.count,0),
  (SELECT count(*) FROM polya_reviews WHERE book_id=b.id AND status='approved')
  FROM polya_books b LEFT JOIN LATERAL (
@@ -147,7 +150,7 @@ func scanBook(row scanner) (bookRecord, error) {
 }
 
 func (p *postgresStore) communityBooks(ctx context.Context, query string) ([]bookRecord, error) {
-	rows, err := p.db.QueryContext(ctx, bookSelect+` WHERE strpos(lower(coalesce(b.metadata->>'title','')||' '||coalesce(b.metadata->>'author','')||' '||coalesce(b.metadata->>'description','')||' '||coalesce(b.metadata->>'genres','')),lower($1))>0 OR $1='' ORDER BY b.id LIMIT 1000`, query)
+	rows, err := p.db.QueryContext(ctx, bookSelect+" WHERE "+publicBookFilter+` AND (strpos(lower(coalesce(b.metadata->>'title','')||' '||coalesce(b.metadata->>'author','')||' '||coalesce(b.metadata->>'description','')||' '||coalesce(b.metadata->>'genres','')),lower($1))>0 OR $1='') ORDER BY b.id LIMIT 1000`, query)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +248,7 @@ func (p *postgresStore) apiCatalog(w http.ResponseWriter, r *http.Request) {
 }
 func (p *postgresStore) apiBook(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	b, err := scanBook(p.db.QueryRowContext(r.Context(), bookSelect+" WHERE b.id=$1", id))
+	b, err := scanBook(p.db.QueryRowContext(r.Context(), bookSelect+" WHERE "+publicBookFilter+" AND b.id=$1", id))
 	if err != nil {
 		apiFailure(w, err)
 		return
@@ -415,7 +418,7 @@ func (p *postgresStore) apiAdminBook(w http.ResponseWriter, r *http.Request) {
 		apiFailure(w, err)
 		return
 	}
-	if err = saveCatalogBook(ctx, p.db, b, true); err != nil {
+	if err = saveCatalogBook(ctx, p.db, b, true, true); err != nil {
 		apiFailure(w, err)
 		return
 	}
@@ -654,7 +657,7 @@ func (p *postgresStore) apiRating(w http.ResponseWriter, r *http.Request) {
 }
 func updateRating(ctx context.Context, tx *sql.Tx, user, book string, value int) error {
 	var id string
-	if err := tx.QueryRowContext(ctx, "SELECT id FROM polya_books WHERE id=$1", book).Scan(&id); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT b.id FROM polya_books b WHERE "+publicBookFilter+" AND b.id=$1", book).Scan(&id); err != nil {
 		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO polya_ratings(user_id,book_id,value) VALUES($1,$2,$3)

@@ -67,7 +67,7 @@ At startup the server checks `POLYA_DATA` (default `polya-data.json`) and
 `POLYA_REVIEWS_DATA` (default `polya-reviews.json`). If present, the files are
 copied byte-for-byte to the private `polya_legacy_archive` table, deduplicated
 by SHA-256. Existing JSON files are never overwritten. Catalog metadata from the
-community file is imported, excluding old demonstration ratings. Legacy user IDs
+community file is imported as non-public metadata, excluding old demonstration ratings. New client-imported works remain private until an approved review or moderator action publishes them. Legacy user IDs
 were not authenticated, so private state, ratings and reviews are **not**
 automatically assigned to registered accounts. A verified ownership mapping is
 required before those records can be activated. Backup original data before

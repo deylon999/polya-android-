@@ -284,7 +284,7 @@ func (p *postgresStore) mine(w http.ResponseWriter, r *http.Request) {
 	}
 	// Keep a newly imported book visible to the catalog using the same ID.
 	if in.Revision == 0 {
-		if err := saveCatalogBook(r.Context(), p.db, Book{ID: in.BookID, Title: in.BookTitle, Author: in.BookAuthor, CoverAuthor: in.BookAuthor}, false); err != nil {
+		if err := saveCatalogBook(r.Context(), p.db, Book{ID: in.BookID, Title: in.BookTitle, Author: in.BookAuthor, CoverAuthor: in.BookAuthor}, false, false); err != nil {
 			problem(w, 500, "database_error")
 			return
 		}
