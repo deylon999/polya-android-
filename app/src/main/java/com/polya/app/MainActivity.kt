@@ -95,6 +95,10 @@ class MainActivity : ComponentActivity() {
                                 Screen.PROFILE_EDIT -> ProfileEdit(s, vm)
                                 Screen.PUBLIC_PROFILE -> PublicProfileScreen(s, vm)
                                 Screen.READERS -> ReadersScreen(s, vm)
+                                Screen.ADMIN -> AdminPanel(s, vm)
+                                Screen.COMMENTS -> CommentsScreen(s, vm)
+                                Screen.SUBSCRIPTIONS -> Subscriptions(s, vm)
+                                Screen.STATS -> Stats(s, vm)
                             }
                         }
                     SnackbarHost(

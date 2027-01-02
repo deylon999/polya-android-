@@ -62,6 +62,10 @@ fun Reader(s: AppState, vm: PolyaViewModel) {
     val prefs = s.local.reader
     val palette = readerPalette(prefs.theme)
     val paused = s.word != null || settings || dictionarySettings || panel != null || quote != null
+    DisposableEffect(book.id) {
+        vm.startReadingSession(book.id)
+        onDispose { vm.stopReadingSession() }
+    }
     Column(Modifier.fillMaxSize().background(palette.bg)) {
         Header(
             book.title,

@@ -29,7 +29,11 @@ fun Library(s: AppState, vm: PolyaViewModel) {
     val books =
         when (s.shelf) {
             Shelf.READING ->
-                (listOf(Demo.books.first()) + s.local.books).filter { it.id !in s.local.finished }
+                s.books
+                    .filter {
+                        (it.imported || it.id in s.local.positions) && it.id !in s.local.finished
+                    }
+                    .ifEmpty { s.books.filter { it.id == "rem" && it.id !in s.local.finished } }
             Shelf.WANT -> s.books.filter { it.id in s.local.want }
             Shelf.FINISHED -> s.books.filter { it.id in s.local.finished }
         }

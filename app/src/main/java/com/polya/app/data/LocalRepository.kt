@@ -9,6 +9,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.net.URI
+import java.security.MessageDigest
 import java.time.LocalDate
 import java.util.UUID
 import java.util.zip.ZipFile
@@ -22,24 +23,56 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 
+private fun demoSavedWords(): Set<String> = Demo.words.map { it.key }.toSet()
+
+private fun demoDays(today: LocalDate = LocalDate.now()): Set<String> =
+    (0L..6L).map { today.minusDays(it).toString() }.toSet()
+
+private fun demoSeconds(today: LocalDate = LocalDate.now()): Map<String, Int> =
+    mapOf(
+        today.toString() to 720,
+        today.minusDays(1).toString() to 1440,
+        today.minusDays(2).toString() to 960,
+        today.minusDays(3).toString() to 1860,
+        today.minusDays(4).toString() to 540,
+        today.minusDays(5).toString() to 1260,
+        today.minusDays(6).toString() to 1080,
+    )
+
 data class LocalData(
     val books: List<Book> = emptyList(),
-    val savedWords: Set<String> = emptySet(),
+    val savedWords: Set<String> = demoSavedWords(),
     val want: Set<String> = setOf("sol"),
     val finished: Set<String> = emptySet(),
     val likes: Set<String> = emptySet(),
     val bookmarks: Set<String> = emptySet(),
+    val follows: Set<String> = emptySet(),
     val positions: Map<String, Position> = emptyMap(),
     val drafts: List<ReviewDraft> = emptyList(),
     val readerMarks: List<ReaderMark> = emptyList(),
-    val days: Set<String> = emptySet(),
-    val seconds: Map<String, Int> = emptyMap(),
+    val days: Set<String> = demoDays(),
+    val seconds: Map<String, Int> = demoSeconds(),
+    val bookSeconds: Map<String, Int> = emptyMap(),
+    val sessions: List<ReadingSession> = emptyList(),
+    val ratings: Map<String, Int> = emptyMap(),
+    val clocks: Map<String, Long> = emptyMap(),
+    val deviceId: String = "",
+    val userId: String = "",
+    val serverUrl: String = "http://10.0.2.2:8080",
+    val adminToken: String = "",
+    val remoteBooks: List<Book> = emptyList(),
+    val remoteReviews: List<Review> = emptyList(),
+    val syncedAt: Long = 0L,
+    val pendingComments: List<Comment> = emptyList(),
+    val commentCache: Map<String, List<Comment>> = emptyMap(),
     val units: Map<String, Int> = emptyMap(),
     val segmentDate: String = "",
     val segments: Set<String> = emptySet(),
     val goal: ReadingGoal = ReadingGoal(),
     val reader: ReaderPreferences = ReaderPreferences(),
 )
+
+class DuplicateBookException(val existing: Book) : Exception("Книга уже есть в библиотеке.")
 
 class LocalRepository(context: Context) {
     private val app = context.applicationContext
@@ -68,6 +101,17 @@ class LocalRepository(context: Context) {
             val j =
                 runCatching { JSONObject(prefs.getString("state", "{}") ?: "{}") }
                     .getOrElse { JSONObject() }
+            var generatedIdentity = false
+            val deviceId =
+                j.optString("deviceId").ifBlank {
+                    generatedIdentity = true
+                    UUID.randomUUID().toString()
+                }
+            val userId =
+                j.optString("userId").ifBlank {
+                    generatedIdentity = true
+                    "user-" + UUID.randomUUID().toString().take(12)
+                }
             fun set(key: String, default: Set<String>) =
                 j.optJSONArray(key)?.let { a ->
                     (0 until a.length())
@@ -101,24 +145,28 @@ class LocalRepository(context: Context) {
                 j.optJSONArray("drafts")?.let { a ->
                     (0 until a.length()).mapNotNull { n ->
                         a.optJSONObject(n)?.let {
+                            val timestamp = it.optLong("timestamp")
+                            val bookId = it.optString("bookId")
                             ReviewDraft(
-                                it.optString("bookId"),
-                                it.optInt("rating"),
-                                it.optString("title"),
-                                it.optString("body"),
-                                it.optBoolean("spoilers"),
-                                it.optLong("timestamp"),
-                                it.optString(
-                                    "id",
-                                    "legacy-${it.optLong("timestamp")}-${it.optString("bookId")}",
-                                ),
-                                runCatching { ReviewStatus.valueOf(it.optString("status")) }
-                                    .getOrDefault(ReviewStatus.DRAFT),
-                                it.optInt("revision"),
-                                it.optString("reason"),
-                                it.optString("scope"),
-                                it.optString("bookTitle"),
-                                it.optString("bookAuthor"),
+                                bookId = bookId,
+                                rating = it.optInt("rating"),
+                                title = it.optString("title"),
+                                body = it.optString("body"),
+                                spoilers = it.optBoolean("spoilers"),
+                                timestamp = timestamp,
+                                id = it.optString("id").ifBlank { "legacy-$timestamp-$bookId" },
+                                status = ReviewStatus.fromApi(it.optString("status")),
+                                revision = it.optInt("revision"),
+                                reason = it.optString("reason"),
+                                scope = it.optString("scope"),
+                                bookTitle = it.optString("bookTitle"),
+                                bookAuthor = it.optString("bookAuthor"),
+                                authorId = it.optString("authorId"),
+                                authorName = it.optString("authorName"),
+                                authorHandle = it.optString("authorHandle"),
+                                remoteId =
+                                    it.optString("remoteId").takeIf { value -> value.isNotBlank() },
+                                moderationNote = it.optString("moderationNote"),
                             )
                         }
                     }
@@ -134,7 +182,10 @@ class LocalRepository(context: Context) {
             if (uniqueDrafts.size < drafts.size && !prefs.contains("pre_unique_reviews_v1")) {
                 prefs
                     .edit()
-                    .putString("pre_unique_reviews_v1", j.optJSONArray("drafts").toString())
+                    .putString(
+                        "pre_unique_reviews_v1",
+                        j.optJSONArray("drafts")?.toString().orEmpty(),
+                    )
                     .commit()
             }
             val marks =
@@ -154,48 +205,139 @@ class LocalRepository(context: Context) {
                         }
                     }
                 } ?: emptyList()
+            val ratings =
+                j.optJSONObject("ratings")?.let { r ->
+                    r.keys()
+                        .asSequence()
+                        .mapNotNull { k ->
+                            runCatching { k to r.getInt(k).coerceIn(0, 100) }.getOrNull()
+                        }
+                        .toMap()
+                } ?: emptyMap()
+            val bookSeconds =
+                j.optJSONObject("bookSeconds")?.let { o ->
+                    o.keys()
+                        .asSequence()
+                        .mapNotNull { k ->
+                            runCatching { k to o.getInt(k).coerceAtLeast(0) }.getOrNull()
+                        }
+                        .toMap()
+                } ?: emptyMap()
+            val sessions =
+                j.optJSONArray("sessions")?.let { a ->
+                    (0 until a.length()).mapNotNull { n ->
+                        a.optJSONObject(n)?.let { o ->
+                            val id = o.optString("id")
+                            val bookId = o.optString("bookId")
+                            if (id.isBlank() || bookId.isBlank()) null
+                            else
+                                ReadingSession(
+                                    id = id,
+                                    bookId = bookId,
+                                    date = o.optString("date"),
+                                    startedAt = o.optLong("startedAt"),
+                                    seconds = o.optInt("seconds").coerceAtLeast(0),
+                                )
+                        }
+                    }
+                } ?: emptyList()
+            val pendingComments =
+                j.optJSONArray("pendingComments")?.let { a ->
+                    (0 until a.length()).mapNotNull { n ->
+                        a.optJSONObject(n)?.let {
+                            runCatching { commentFromJson(it, pending = true) }.getOrNull()
+                        }
+                    }
+                } ?: emptyList()
+            val commentCache =
+                j.optJSONObject("commentCache")?.let { o ->
+                    o.keys()
+                        .asSequence()
+                        .associateWith { reviewId ->
+                            val a = o.optJSONArray(reviewId) ?: JSONArray()
+                            (0 until a.length()).mapNotNull { n ->
+                                a.optJSONObject(n)?.let {
+                                    runCatching { commentFromJson(it) }.getOrNull()
+                                }
+                            }
+                        }
+                        .filterValues { it.isNotEmpty() }
+                } ?: emptyMap()
+            val clocks =
+                j.optJSONObject("clocks")?.let { c ->
+                    c.keys().asSequence().associateWith { c.optLong(it) }
+                } ?: emptyMap()
             val seconds =
                 j.optJSONObject("seconds")?.let { s ->
                     s.keys().asSequence().associateWith { s.optInt(it) }
                 } ?: d.seconds
-            d.copy(
-                books = imports,
-                savedWords = set("words", d.savedWords),
-                want = set("want", d.want),
-                finished = set("finished", d.finished),
-                likes = set("likes", d.likes),
-                bookmarks = set("bookmarks", d.bookmarks),
-                positions = positions,
-                drafts = uniqueDrafts,
-                readerMarks = marks,
-                days = set("days", d.days),
-                seconds = seconds,
-                units =
-                    j.optJSONObject("units")?.let { u ->
-                        u.keys().asSequence().associateWith { u.optInt(it) }
-                    } ?: emptyMap(),
-                segmentDate = j.optString("segmentDate"),
-                segments = set("segments", emptySet()),
-                goal =
-                    ReadingGoal(
-                        runCatching { GoalMode.valueOf(j.optString("goalMode")) }
-                            .getOrDefault(GoalMode.MINUTES),
-                        j.optInt("goalAmount", 10).coerceIn(1, 180),
-                    ),
-                reader =
-                    ReaderPreferences(
-                        runCatching { ReaderTheme.valueOf(j.optString("theme")) }
-                            .getOrDefault(ReaderTheme.LIGHT),
-                        j.optInt("fontSize", 19).coerceIn(14, 32),
-                        j.optInt("spacing", 160).coerceIn(120, 200),
-                        j.optInt("margin", 24).coerceIn(12, 40),
-                        runCatching { ReaderFont.valueOf(j.optString("readerFont")) }
-                            .getOrDefault(ReaderFont.SERIF),
-                        runCatching { ReaderMode.valueOf(j.optString("readerMode")) }
-                            .getOrDefault(ReaderMode.SCROLL),
-                        j.optBoolean("invertPdf"),
-                    ),
-            )
+            val remoteBooks =
+                j.optJSONArray("remoteBooks")?.let { a ->
+                    (0 until a.length()).mapNotNull { n ->
+                        runCatching { bookFromCache(a.getJSONObject(n)) }.getOrNull()
+                    }
+                } ?: emptyList()
+            val remoteReviews =
+                j.optJSONArray("remoteReviews")?.let { a ->
+                    (0 until a.length()).mapNotNull { n ->
+                        runCatching { reviewFromJson(a.getJSONObject(n)) }.getOrNull()
+                    }
+                } ?: emptyList()
+            val loaded =
+                d.copy(
+                    books = imports,
+                    savedWords = set("words", d.savedWords),
+                    want = set("want", d.want),
+                    finished = set("finished", d.finished),
+                    likes = set("likes", d.likes),
+                    bookmarks = set("bookmarks", d.bookmarks),
+                    follows = set("follows", emptySet()),
+                    positions = positions,
+                    drafts = uniqueDrafts,
+                    readerMarks = marks,
+                    days = set("days", d.days),
+                    seconds = seconds,
+                    bookSeconds = bookSeconds,
+                    sessions = sessions,
+                    ratings = ratings,
+                    clocks = clocks,
+                    deviceId = deviceId,
+                    userId = userId,
+                    serverUrl = j.optString("serverUrl").ifBlank { d.serverUrl },
+                    adminToken = j.optString("adminToken"),
+                    remoteBooks = remoteBooks,
+                    remoteReviews = remoteReviews,
+                    syncedAt = j.optLong("syncedAt", 0L),
+                    pendingComments = pendingComments,
+                    commentCache = commentCache,
+                    units =
+                        j.optJSONObject("units")?.let { u ->
+                            u.keys().asSequence().associateWith { u.optInt(it) }
+                        } ?: emptyMap(),
+                    segmentDate = j.optString("segmentDate"),
+                    segments = set("segments", emptySet()),
+                    goal =
+                        ReadingGoal(
+                            runCatching { GoalMode.valueOf(j.optString("goalMode")) }
+                                .getOrDefault(GoalMode.MINUTES),
+                            j.optInt("goalAmount", 10).coerceIn(1, 180),
+                        ),
+                    reader =
+                        ReaderPreferences(
+                            runCatching { ReaderTheme.valueOf(j.optString("theme")) }
+                                .getOrDefault(ReaderTheme.LIGHT),
+                            j.optInt("fontSize", 19).coerceIn(14, 32),
+                            j.optInt("spacing", 160).coerceIn(120, 200),
+                            j.optInt("margin", 24).coerceIn(12, 40),
+                            runCatching { ReaderFont.valueOf(j.optString("readerFont")) }
+                                .getOrDefault(ReaderFont.SERIF),
+                            runCatching { ReaderMode.valueOf(j.optString("readerMode")) }
+                                .getOrDefault(ReaderMode.SCROLL),
+                            j.optBoolean("invertPdf"),
+                        ),
+                )
+            if (generatedIdentity) persist(loaded)
+            loaded
         }
 
     fun save(data: LocalData) {
@@ -216,6 +358,32 @@ class LocalRepository(context: Context) {
         }
         val seconds = JSONObject()
         data.seconds.forEach { (k, v) -> seconds.put(k, v) }
+        val bookSeconds = JSONObject()
+        data.bookSeconds.forEach { (k, v) -> bookSeconds.put(k, v) }
+        val sessions = JSONArray()
+        data.sessions.forEach {
+            sessions.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("bookId", it.bookId)
+                    .put("date", it.date)
+                    .put("startedAt", it.startedAt)
+                    .put("seconds", it.seconds)
+            )
+        }
+        val pendingComments = JSONArray()
+        data.pendingComments.forEach { pendingComments.put(commentToJson(it)) }
+        val commentCache = JSONObject()
+        data.commentCache.forEach { (reviewId, list) ->
+            commentCache.put(
+                reviewId,
+                JSONArray().apply { list.forEach { put(commentToJson(it)) } },
+            )
+        }
+        val ratings = JSONObject()
+        data.ratings.forEach { (k, v) -> ratings.put(k, v) }
+        val clocks = JSONObject()
+        data.clocks.forEach { (k, v) -> clocks.put(k, v) }
         val drafts = JSONArray()
         data.drafts.forEach {
             drafts.put(
@@ -233,6 +401,11 @@ class LocalRepository(context: Context) {
                     .put("scope", it.scope)
                     .put("bookTitle", it.bookTitle)
                     .put("bookAuthor", it.bookAuthor)
+                    .put("authorId", it.authorId)
+                    .put("authorName", it.authorName)
+                    .put("authorHandle", it.authorHandle)
+                    .put("remoteId", it.remoteId ?: "")
+                    .put("moderationNote", it.moderationNote)
             )
         }
         val marks = JSONArray()
@@ -249,6 +422,10 @@ class LocalRepository(context: Context) {
                     .put("created", it.created)
             )
         }
+        val remoteBooks = JSONArray()
+        data.remoteBooks.forEach { remoteBooks.put(bookToJson(it)) }
+        val remoteReviews = JSONArray()
+        data.remoteReviews.forEach { remoteReviews.put(reviewToJson(it)) }
         val j =
             JSONObject()
                 .put("readerMarks", marks)
@@ -257,10 +434,24 @@ class LocalRepository(context: Context) {
                 .put("finished", JSONArray(data.finished.toList()))
                 .put("likes", JSONArray(data.likes.toList()))
                 .put("bookmarks", JSONArray(data.bookmarks.toList()))
+                .put("follows", JSONArray(data.follows.toList()))
                 .put("positions", pos)
+                .put("ratings", ratings)
+                .put("clocks", clocks)
                 .put("drafts", drafts)
                 .put("days", JSONArray(data.days.toList()))
                 .put("seconds", seconds)
+                .put("bookSeconds", bookSeconds)
+                .put("sessions", sessions)
+                .put("pendingComments", pendingComments)
+                .put("commentCache", commentCache)
+                .put("deviceId", data.deviceId)
+                .put("userId", data.userId)
+                .put("serverUrl", data.serverUrl)
+                .put("adminToken", data.adminToken)
+                .put("remoteBooks", remoteBooks)
+                .put("remoteReviews", remoteReviews)
+                .put("syncedAt", data.syncedAt)
                 .put("units", JSONObject(data.units))
                 .put("segmentDate", data.segmentDate)
                 .put("segments", JSONArray(data.segments.toList()))
@@ -292,12 +483,13 @@ class LocalRepository(context: Context) {
             imported = true,
             description = "Добавлена с устройства.",
             chapterCount = m.optInt("chapterCount"),
+            source = "imported",
             format = format,
         )
     }
 
     private fun fileHash(file: File): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(32 * 1024)
             while (true) {
@@ -307,6 +499,34 @@ class LocalRepository(context: Context) {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun duplicateFolder(folder: File, hash: String, title: String, author: String): File? {
+        val key = if (title.isNotBlank()) Catalog.canonicalKey(title, author) else ""
+        return directory.listFiles()?.firstOrNull { other ->
+            if (other == folder || !other.isDirectory) return@firstOrNull false
+            runCatching {
+                    val metaFile = File(other, "meta.json")
+                    if (!metaFile.exists()) return@runCatching false
+                    val m = JSONObject(metaFile.readText())
+                    val source = File(other, "source.epub")
+                    val previousHash =
+                        m.optString("sha256").ifBlank {
+                            if (!source.exists()) ""
+                            else
+                                fileHash(source).also {
+                                    m.put("sha256", it)
+                                    metaFile.writeText(m.toString())
+                                }
+                        }
+                    val sameHash = hash.isNotBlank() && previousHash == hash
+                    val sameBook =
+                        key.isNotBlank() &&
+                            Catalog.canonicalKey(m.optString("title"), m.optString("author")) == key
+                    sameHash || sameBook
+                }
+                .getOrDefault(false)
+        }
     }
 
     suspend fun importEpub(uri: Uri): Book =
@@ -335,29 +555,10 @@ class LocalRepository(context: Context) {
                     }
                 } ?: error("Не удалось открыть выбранный файл.")
                 val hash = fileHash(zip)
-                val duplicate =
-                    directory.listFiles()?.firstOrNull { other ->
-                        if (other == folder || !other.isDirectory) return@firstOrNull false
-                        val source = File(other, "source.epub")
-                        if (!source.exists() || source.length() != zip.length())
-                            return@firstOrNull false
-                        runCatching {
-                                val m = JSONObject(File(other, "meta.json").readText())
-                                val previous =
-                                    m.optString("sha256").ifBlank {
-                                        fileHash(source).also {
-                                            m.put("sha256", it)
-                                            File(other, "meta.json").writeText(m.toString())
-                                        }
-                                    }
-                                previous == hash
-                            }
-                            .getOrDefault(false)
-                    }
-                if (duplicate != null) {
-                    val existing = readBook(duplicate)
+                duplicateFolder(folder, hash, "", "")?.let { other ->
+                    val existing = readBook(other)
                     folder.deleteRecursively()
-                    return@withContext existing
+                    throw DuplicateBookException(existing)
                 }
                 val format =
                     when {
@@ -407,12 +608,19 @@ class LocalRepository(context: Context) {
                         description = "Добавлена с устройства.",
                         imported = true,
                         chapterCount = count,
+                        source = "imported",
                         format = format,
                     )
                 }
                 val content =
                     if (format == BookFormat.FB2) Fb2Parser.parse(zip, fallback)
                     else EpubParser.parse(zip, fallback)
+                duplicateFolder(folder, "", content.first.first, content.first.second)?.let { other
+                    ->
+                    val existing = readBook(other)
+                    folder.deleteRecursively()
+                    throw DuplicateBookException(existing)
+                }
                 val meta =
                     JSONObject()
                         .put("title", content.first.first)
@@ -442,21 +650,26 @@ class LocalRepository(context: Context) {
                     description = "Добавлена с устройства.",
                     imported = true,
                     chapterCount = content.second.size,
+                    source = "imported",
                     format = format,
                 )
             } catch (e: Exception) {
-                folder.deleteRecursively()
+                if (e !is DuplicateBookException) folder.deleteRecursively()
                 throw e
             }
         }
 
-    fun pdfPath(book: Book): String = File(File(directory, book.id), "source.epub").absolutePath
+    fun pdfPath(book: Book): String =
+        File(File(directory, book.contentId ?: book.id), "source.epub").absolutePath
 
     suspend fun chapters(book: Book): List<Chapter> =
         withContext(Dispatchers.IO) {
             if (!book.imported)
                 return@withContext if (book.id == "rem") Demo.sample else emptyList()
-            val a = JSONArray(File(File(directory, book.id), "chapters.json").readText())
+            val a =
+                JSONArray(
+                    File(File(directory, book.contentId ?: book.id), "chapters.json").readText()
+                )
             List(a.length()) { i ->
                 val ch = a.getJSONObject(i)
                 val ps = ch.getJSONArray("paragraphs")

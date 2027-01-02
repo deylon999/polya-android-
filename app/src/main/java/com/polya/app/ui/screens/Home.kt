@@ -48,9 +48,10 @@ fun Home(s: AppState, vm: PolyaViewModel) {
                 Section("Продолжить чтение")
                 SpacerH(12)
                 val book =
-                    s.local.books.firstOrNull {
-                        it.id in s.local.positions && it.id !in s.local.finished
-                    } ?: Demo.books.first()
+                    s.books.firstOrNull { it.id in s.local.positions && it.id !in s.local.finished }
+                        ?: s.books.firstOrNull { it.id == "rem" }
+                        ?: s.books.firstOrNull()
+                        ?: Demo.books.first()
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Cover(book, 94.dp, 133.dp, onClick = { vm.detail(book) })
                     SpacerW(16)
@@ -59,15 +60,13 @@ fun Home(s: AppState, vm: PolyaViewModel) {
                         SpacerH(5)
                         T(book.author, 14, false, P.Muted, lineHeight = 20, maxLines = 2)
                         SpacerH(7)
+                        val position = s.local.positions[book.id]
+                        val hasRealProgress = position != null || book.imported
                         val percent =
-                            if (book.imported)
-                                (s.local.positions[book.id]?.progressPermille ?: 0) / 1000f
-                            else .38f
-                        val chapter =
-                            s.local.positions[book.id]?.chapter?.plus(1)
-                                ?: if (book.imported) 1 else 6
+                            if (hasRealProgress) (position?.progressPermille ?: 0) / 1000f else .38f
+                        val chapter = position?.chapter?.plus(1) ?: if (book.imported) 1 else 6
                         T(
-                            if (book.imported) "${(percent*100).toInt()}% · глава $chapter"
+                            if (hasRealProgress) "${(percent*100).toInt()}% · глава $chapter"
                             else "38% · глава 6",
                             13,
                             true,
@@ -78,7 +77,7 @@ fun Home(s: AppState, vm: PolyaViewModel) {
                         Progress(percent)
                         SpacerH(10)
                         PButton(
-                            "Продолжить",
+                            if (hasRealProgress) "Продолжить" else "Начать читать",
                             { vm.read(book) },
                             Modifier.fillMaxWidth(),
                             height = 43,
@@ -89,43 +88,59 @@ fun Home(s: AppState, vm: PolyaViewModel) {
             item(key = "recommended") {
                 SpacerH(24)
                 Section("Для тебя", "Все") { vm.tab(Screen.SEARCH) }
-                T(
-                    "Антиутопии и философия — по твоим интересам",
-                    13,
-                    false,
-                    P.Muted,
-                    lineHeight = 18,
-                )
+                val recommendations = s.recommendations
+                val subtitle =
+                    recommendations.firstOrNull()?.reason
+                        ?: "Подбираем книги по вашим оценкам и чтению"
+                T(subtitle, 13, false, P.Muted, lineHeight = 18, maxLines = 2)
                 SpacerH(13)
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Demo.books.drop(1).forEach { book ->
-                        BoxWithConstraints(Modifier.weight(1f)) {
-                            val coverWidth = maxWidth
-                            Column(Modifier.fillMaxWidth().clickable { vm.detail(book) }) {
-                                Cover(book, coverWidth, 208.dp)
-                                SpacerH(8)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (recommendations.isEmpty()) {
+                    T(
+                        "Оцените или добавьте книги, чтобы получить персональные рекомендации.",
+                        13,
+                        false,
+                        P.Muted,
+                        lineHeight = 19,
+                    )
+                } else
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        recommendations.take(3).forEach { recommendation ->
+                            val book = recommendation.book
+                            BoxWithConstraints(Modifier.weight(1f)) {
+                                val coverWidth = maxWidth
+                                Column(Modifier.fillMaxWidth().clickable { vm.detail(book) }) {
+                                    Cover(book, coverWidth, 208.dp)
+                                    SpacerH(8)
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        T(
+                                            book.title,
+                                            15,
+                                            true,
+                                            modifier = Modifier.weight(1f),
+                                            lineHeight = 20,
+                                            maxLines = 2,
+                                        )
+                                        if (book.ratingTenths != null)
+                                            T(
+                                                formatRating(book.ratingTenths),
+                                                14,
+                                                true,
+                                                P.Accent,
+                                                lineHeight = 19,
+                                            )
+                                    }
                                     T(
-                                        book.title,
-                                        16,
-                                        true,
-                                        modifier = Modifier.weight(1f),
-                                        lineHeight = 21,
+                                        book.author,
+                                        12,
+                                        false,
+                                        P.Muted,
+                                        lineHeight = 17,
                                         maxLines = 1,
                                     )
-                                    T(
-                                        formatRating(book.ratingTenths ?: 0),
-                                        15,
-                                        true,
-                                        P.Accent,
-                                        lineHeight = 20,
-                                    )
                                 }
-                                T(book.author, 13, false, P.Muted, lineHeight = 19, maxLines = 1)
                             }
                         }
                     }
-                }
             }
         }
         PolyaNav(Screen.HOME, vm::tab)
@@ -142,7 +157,8 @@ private fun Streak(s: AppState, vm: PolyaViewModel) {
     val label = if (goal.mode == GoalMode.MINUTES) "мин" else "стр."
     Row(
         Modifier.fillMaxWidth()
-            .clickable { vm.go(Screen.SETTINGS) }
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { vm.go(Screen.STATS) }
             .padding(top = 3.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -151,6 +167,8 @@ private fun Streak(s: AppState, vm: PolyaViewModel) {
         T("дней подряд", 17, true, lineHeight = 24)
         Spacer(Modifier.weight(1f))
         T("$v/${goal.amount} $label", 13, false, P.Muted, lineHeight = 19, maxLines = 1)
+        SpacerW(4)
+        Glyph(R.drawable.ic_right, "Статистика чтения", 16, P.Accent)
     }
     Progress((v.toFloat() / goal.amount).coerceIn(0f, 1f))
     SpacerH(12)

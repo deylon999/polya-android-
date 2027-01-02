@@ -37,6 +37,19 @@ curl -X POST -H "Authorization: Bearer $POLYA_ADMIN_TOKEN" -H "Content-Type: app
 
 For rejection use decision `rejected` and a reason. No moderator web dashboard yet. A reader confirms that the book was read; the server does not attempt to verify a physical book. Review uniqueness works per user and book identifier; imported books currently have device-local identifiers. A shared ISBN/catalog and cross-device library sync are future work.
 
+## Community JSON API (combined build)
+
+The same binary also serves the offline-first community API under `/api/...`:
+
+- `GET /api/catalog`, `GET /api/books/{id}`, `GET /api/recommendations`
+- `GET /api/reviews`, `GET /api/reviews/mine`, `POST /api/reviews`
+- `POST /api/reviews/{id}/like`, `GET|POST /api/reviews/{id}/comments`
+- `POST /api/ratings`, `GET /api/users/{id}`, `POST /api/users/{id}/follow`, `GET /api/subscriptions`, `GET /api/feed`
+- `POST|GET /api/sync` (last-write-wins fields such as `want.*`, `finished.*`, `pos.*`, `rating.*`, `like.*`, `follow.*`, `readsec.*`, `seconds.*`, `word.*`, `draft.*`)
+- Moderation: `GET /api/admin/reviews?status=pending|approved|rejected`, `POST /api/admin/reviews/{id}/approve`, `POST /api/admin/reviews/{id}/reject`, `POST /api/admin/books` — require `X-Admin-Token`.
+
+Configuration: `POLYA_ADDR` (default `127.0.0.1:8080`), `POLYA_DATA` (community store, default `polya-data.json`), `POLYA_REVIEWS_DATA` (JSON fallback for `/v1` reviews when `DATABASE_URL` is not set, default `polya-reviews.json`), `POLYA_ADMIN_TOKEN` (optional; if unset the community API accepts the dev token `polya-admin-dev`), `POLYA_ACCESS_TOKEN`, `OPENAI_API_KEY`, `DATABASE_URL`. PostgreSQL is optional for local runs; without it accounts/profiles and PostgreSQL-backed `/v1` reviews are disabled, while the `/api` community endpoints, `/v1/words/explain`, `/healthz` and the JSON `/v1/reviews` fallback remain available.
+
 ## Tests
 
 `go test -race ./...`; set `TEST_DATABASE_URL` to a separate disposable database to run real integration tests. GitHub Actions starts a PostgreSQL service. Do not use a production database for tests.

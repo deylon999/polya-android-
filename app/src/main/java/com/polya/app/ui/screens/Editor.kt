@@ -70,15 +70,19 @@ fun Editor(s: AppState, vm: PolyaViewModel) {
     val book = s.selectedBook
     val draft = s.myDrafts.firstOrNull { it.id == s.reviewEditingId }
     var score by
-        rememberSaveable(book.id, draft?.id, draft?.revision) {
-            mutableIntStateOf(draft?.rating ?: 50)
+        rememberSaveable(book.id, draft?.id, draft?.revision, s.editorNonce) {
+            mutableIntStateOf(draft?.rating ?: s.local.ratings[book.id] ?: 92)
         }
     var title by
-        rememberSaveable(book.id, draft?.id, draft?.revision) { mutableStateOf(draft?.title ?: "") }
+        rememberSaveable(book.id, draft?.id, draft?.revision, s.editorNonce) {
+            mutableStateOf(draft?.title ?: "")
+        }
     var body by
-        rememberSaveable(book.id, draft?.id, draft?.revision) { mutableStateOf(draft?.body ?: "") }
+        rememberSaveable(book.id, draft?.id, draft?.revision, s.editorNonce) {
+            mutableStateOf(draft?.body ?: "")
+        }
     var spoiler by
-        rememberSaveable(book.id, draft?.id, draft?.revision) {
+        rememberSaveable(book.id, draft?.id, draft?.revision, s.editorNonce) {
             mutableStateOf(draft?.spoilers ?: false)
         }
     val locked = draft?.status == ReviewStatus.APPROVED
@@ -235,18 +239,26 @@ fun Editor(s: AppState, vm: PolyaViewModel) {
             Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
+            val ratingOnly = title.isBlank() && body.isBlank()
             PButton(
                 if (locked) "Опубликовано"
                 else if (s.reviewBusy) "Отправка…"
-                else if (s.dictionarySettings.accountId.isBlank()) "Сохранить черновик"
-                else "Отправить на модерацию",
+                else if (ratingOnly) "Сохранить оценку" else "Отправить на модерацию",
                 { vm.submit(score, title, body, spoiler) },
                 Modifier.fillMaxWidth(),
                 height = 53,
                 enabled = !locked && !s.reviewBusy,
             )
             SpacerH(7)
-            T("После публикации оценку изменить нельзя.", 12, false, P.Muted, lineHeight = 17)
+            T(
+                if (ratingOnly)
+                    "Оценка сразу учитывается в рейтинге книги. Текст рецензии можно добавить позже."
+                else "После публикации оценку изменить нельзя.",
+                12,
+                false,
+                P.Muted,
+                lineHeight = 17,
+            )
         }
     }
 }
@@ -308,9 +320,51 @@ fun Profile(s: AppState, vm: PolyaViewModel) {
                 )
                 ProfileStat(s.vocabulary.size.toString(), "Слов в словаре", Modifier.weight(1f))
             }
+            SpacerH(12)
+            T(
+                if (s.syncing) "Синхронизация…"
+                else if (s.online) "Онлайн · синхронизация включена"
+                else "Офлайн-режим · данные на устройстве",
+                13,
+                true,
+                if (s.online) P.Accent else P.Muted,
+                lineHeight = 19,
+            )
+            SpacerH(6)
+            val synced =
+                if (s.local.syncedAt > 0L) {
+                    java.time.format.DateTimeFormatter.ofPattern("dd.MM, HH:mm")
+                        .format(
+                            java.time.Instant.ofEpochMilli(s.local.syncedAt)
+                                .atZone(java.time.ZoneId.systemDefault())
+                        )
+                } else "ещё не выполнялась"
+            T("Последняя синхронизация: $synced", 12, false, P.Muted, lineHeight = 17)
             SpacerH(20)
             Rule()
             SpacerH(16)
+            PButton(
+                if (s.syncing) "Синхронизация…" else "Синхронизировать",
+                { vm.syncNow() },
+                Modifier.fillMaxWidth(),
+                enabled = !s.syncing,
+            )
+            SpacerH(10)
+            PButton(
+                "Подробная статистика чтения",
+                { vm.go(Screen.STATS) },
+                Modifier.fillMaxWidth(),
+                secondary = true,
+            )
+            SpacerH(10)
+            PButton(
+                if (s.local.follows.isEmpty()) "Подписки и лента"
+                else "Подписки и лента · ${s.local.follows.size}",
+                { vm.go(Screen.SUBSCRIPTIONS) },
+                Modifier.fillMaxWidth(),
+                secondary = true,
+            )
+            SpacerH(10)
             PButton(
                 "Мои рецензии · ${s.myDrafts.count{it.status==ReviewStatus.PENDING}} на проверке",
                 { vm.go(Screen.DRAFTS) },
@@ -333,6 +387,13 @@ fun Profile(s: AppState, vm: PolyaViewModel) {
             )
             SpacerH(10)
             PButton(
+                "Админ-панель модерации",
+                { vm.go(Screen.ADMIN) },
+                Modifier.fillMaxWidth(),
+                secondary = true,
+            )
+            SpacerH(10)
+            PButton(
                 "Настройки чтения",
                 { vm.go(Screen.SETTINGS) },
                 Modifier.fillMaxWidth(),
@@ -340,6 +401,51 @@ fun Profile(s: AppState, vm: PolyaViewModel) {
             )
             SpacerH(10)
             PButton("Аккаунт", { vm.go(Screen.ACCOUNT) }, Modifier.fillMaxWidth(), secondary = true)
+            SpacerH(22)
+            Rule()
+            SpacerH(18)
+            T("Подключение к серверу", 17, true, lineHeight = 23)
+            SpacerH(6)
+            T(
+                "Прогресс, библиотека, оценки и рецензии сохраняются офлайн и синхронизируются, когда сервер доступен.",
+                13,
+                false,
+                P.Muted,
+                lineHeight = 19,
+            )
+            SpacerH(14)
+            T("Адрес API", 13, true, lineHeight = 19)
+            SpacerH(6)
+            InputField(
+                s.local.serverUrl,
+                { vm.setServerUrl(it) },
+                "http://10.0.2.2:8080",
+                maxLength = 300,
+            )
+            SpacerH(12)
+            T("Токен администратора", 13, true, lineHeight = 19)
+            SpacerH(6)
+            InputField(
+                s.local.adminToken,
+                { vm.setAdminToken(it) },
+                "Нужен только для модерации",
+                maxLength = 200,
+            )
+            SpacerH(12)
+            T("ID пользователя", 13, true, lineHeight = 19)
+            SpacerH(6)
+            InputField(s.local.userId, { vm.setUserId(it) }, "user-…", maxLength = 80)
+            SpacerH(6)
+            T(
+                "Одинаковый ID на двух устройствах включает общую синхронизацию библиотеки, прогресса и оценок.",
+                11,
+                false,
+                P.Muted,
+                lineHeight = 16,
+            )
+            SpacerH(8)
+            T("ID устройства: ${s.local.deviceId.take(8)}…", 11, false, P.Muted, lineHeight = 16)
+            SpacerH(24)
         }
     }
 }
@@ -383,7 +489,10 @@ fun Drafts(s: AppState, vm: PolyaViewModel) {
             vm::back,
             R.drawable.ic_more,
             "Обновить статус",
-            { vm.refreshReviews() },
+            {
+                if (s.dictionarySettings.accountId.isNotBlank()) vm.refreshReviews()
+                else vm.syncNow(manual = false)
+            },
         )
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
@@ -393,15 +502,21 @@ fun Drafts(s: AppState, vm: PolyaViewModel) {
                 T("${s.myDrafts.size} рецензий", 16, true)
                 T("Одна рецензия на книгу", 12, false, P.Muted, lineHeight = 17)
             }
-            if (s.dictionarySettings.accountId.isBlank())
-                PButton("Войти", { vm.go(Screen.ACCOUNT) }, height = 38, secondary = true)
-            else
+            if (s.dictionarySettings.accountId.isNotBlank())
                 PButton(
                     if (s.reviewBusy) "Обновляем…" else "Обновить",
                     { vm.refreshReviews() },
                     height = 38,
                     secondary = true,
                     enabled = !s.reviewBusy,
+                )
+            else
+                PButton(
+                    if (s.syncing) "Синхронизация…" else "Синхронизировать",
+                    { vm.syncNow() },
+                    height = 38,
+                    secondary = true,
+                    enabled = !s.syncing,
                 )
         }
         androidx.compose.foundation.lazy.LazyColumn(
@@ -473,11 +588,13 @@ fun Drafts(s: AppState, vm: PolyaViewModel) {
                             SpacerH(7)
                             T("Оценка и текст зафиксированы.", 12, false, P.Muted, lineHeight = 17)
                         }
-                        ReviewStatus.REJECTED ->
-                            if (d.reason.isNotBlank()) {
+                        ReviewStatus.REJECTED -> {
+                            val note = d.reason.ifBlank { d.moderationNote }
+                            if (note.isNotBlank()) {
                                 SpacerH(7)
-                                T(d.reason, 13, false, Color(0xFFE6AAB5), lineHeight = 19)
+                                T(note, 13, false, Color(0xFFE6AAB5), lineHeight = 19)
                             }
+                        }
                     }
                     SpacerH(13)
                     PButton(

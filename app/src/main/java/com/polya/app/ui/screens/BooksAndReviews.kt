@@ -28,8 +28,8 @@ import com.polya.app.ui.theme.P
 fun Detail(s: AppState, vm: PolyaViewModel) {
     val book = s.selectedBook
     var confirm by remember { mutableStateOf(false) }
-    var openEditor by remember { mutableStateOf(false) }
     val myReview = s.myDrafts.firstOrNull { it.bookId == book.id }
+    val communityReviews = s.reviewsFor(book.id)
     Column(Modifier.fillMaxSize()) {
         Header("Книга", vm::back, R.drawable.ic_bookmark, "Сохранить книгу", { vm.want(book) })
         LazyColumn(
@@ -62,44 +62,53 @@ fun Detail(s: AppState, vm: PolyaViewModel) {
                 SpacerH(21)
                 Rule()
                 SpacerH(15)
-                if (book.ratingTenths != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.Bottom) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        T(
+                            book.ratingTenths?.let { formatRating(it) } ?: "—",
+                            54,
+                            true,
+                            P.Accent,
+                            lineHeight = 61,
+                            spacing = -2.6f,
+                        )
+                        SpacerW(6)
+                        T(
+                            "/ 10",
+                            13,
+                            false,
+                            P.Muted,
+                            Modifier.padding(bottom = 4.dp),
+                            lineHeight = 18,
+                        )
+                    }
+                    SpacerW(22)
+                    Column(Modifier.weight(1f)) {
+                        T("Оценка читателей", 15, true, lineHeight = 21)
+                        T(
+                            if (book.ratingTenths != null)
+                                "${book.ratingCount.ifBlank { "0" }} оценок · ${book.reviewCount} рецензий"
+                            else "Оценок пока нет · ${book.reviewCount} рецензий",
+                            13,
+                            false,
+                            P.Muted,
+                            lineHeight = 18,
+                        )
+                        val myRating = s.local.ratings[book.id]
+                        if (myRating != null)
                             T(
-                                formatRating(book.ratingTenths),
-                                54,
+                                "Ваша оценка: ${formatRating(myRating)}",
+                                12,
                                 true,
                                 P.Accent,
-                                lineHeight = 61,
-                                spacing = -2.6f,
+                                lineHeight = 17,
                             )
-                            SpacerW(6)
-                            T(
-                                "/ 10",
-                                13,
-                                false,
-                                P.Muted,
-                                Modifier.padding(bottom = 4.dp),
-                                lineHeight = 18,
-                            )
-                        }
-                        SpacerW(22)
-                        Column(Modifier.weight(1f)) {
-                            T("Оценка читателей", 15, true, lineHeight = 21)
-                            T(
-                                "${book.ratingCount} оценок · ${book.reviewCount} рецензий",
-                                13,
-                                false,
-                                P.Muted,
-                                lineHeight = 18,
-                            )
-                        }
                     }
-                    SpacerH(18)
                 }
+                SpacerH(18)
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     PButton(
-                        if (book.id == "rem") "Продолжить" else "Читать",
+                        if (book.imported || book.id == "rem") "Продолжить" else "Читать",
                         { vm.read(book) },
                         Modifier.weight(1f),
                     )
@@ -110,10 +119,7 @@ fun Detail(s: AppState, vm: PolyaViewModel) {
                                 vm.viewReview(book, myReview)
                             else if (myReview != null || book.id in s.local.finished)
                                 vm.startReview(book)
-                            else {
-                                openEditor = true
-                                confirm = true
-                            }
+                            else vm.openEditor(book)
                         },
                         Modifier.weight(1f),
                         secondary = true,
@@ -123,10 +129,7 @@ fun Detail(s: AppState, vm: PolyaViewModel) {
                 if (book.id !in s.local.finished)
                     PButton(
                         "Отметить прочитанной",
-                        {
-                            openEditor = false
-                            confirm = true
-                        },
+                        { confirm = true },
                         Modifier.fillMaxWidth(),
                         secondary = true,
                     )
@@ -139,12 +142,19 @@ fun Detail(s: AppState, vm: PolyaViewModel) {
                 Section("О книге")
                 SpacerH(8)
                 T(book.description, 15, false, P.Muted, lineHeight = 22)
+                if (book.genres.isNotEmpty()) {
+                    SpacerH(10)
+                    T(book.genres.joinToString(" · "), 13, true, P.Accent, lineHeight = 19)
+                }
                 SpacerH(19)
                 Rule()
             }
             item(key = "reviewhead") {
                 SpacerH(13)
-                Section("Рецензии · ${s.published.count{it.bookId==book.id}}", "Все") {
+                Section(
+                    "Рецензии · ${communityReviews.size + s.published.count{it.bookId==book.id}}",
+                    "Все",
+                ) {
                     vm.tab(Screen.REVIEWS)
                 }
                 SpacerH(10)
@@ -173,19 +183,31 @@ fun Detail(s: AppState, vm: PolyaViewModel) {
                 Rule()
                 SpacerH(12)
             }
-            val review = Demo.reviews.filter { it.bookId == book.id }.maxByOrNull { it.rating }
-            if (review != null)
-                item(key = review.id) {
-                    ReviewAuthor(review, true)
-                    SpacerH(11)
-                    T(review.title, 17, true, lineHeight = 23)
-                    SpacerH(6)
-                    T(review.body, 14, false, P.Muted, lineHeight = 21)
-                    SpacerH(11)
-                    ReviewActions(review, s, vm)
-                }
-            else if (s.published.none { it.bookId == book.id })
+            items(communityReviews, key = { "community-review-" + it.id }) { review ->
+                ReviewAuthor(review, s, vm, true)
+                SpacerH(11)
+                T(review.title, 17, true, lineHeight = 23)
+                SpacerH(6)
+                if (review.spoilers) {
+                    var reveal by rememberSaveable(review.id) { mutableStateOf(false) }
+                    if (reveal) T(review.body, 14, false, P.Muted, lineHeight = 21)
+                    else
+                        PButton(
+                            "Показать спойлер",
+                            { reveal = true },
+                            Modifier.fillMaxWidth(),
+                            secondary = true,
+                        )
+                } else T(review.body, 14, false, P.Muted, lineHeight = 21)
+                SpacerH(11)
+                ReviewActions(review, s, vm)
+                SpacerH(12)
+                Rule()
+                SpacerH(12)
+            }
+            if (communityReviews.isEmpty() && s.published.none { it.bookId == book.id }) {
                 item(key = "empty") { Empty("Пока нет рецензий.") }
+            }
         }
     }
     if (confirm)
@@ -205,7 +227,6 @@ fun Detail(s: AppState, vm: PolyaViewModel) {
                     onClick = {
                         confirm = false
                         vm.markRead(book)
-                        if (openEditor) vm.startReview(book)
                     }
                 ) {
                     T("Да, прочитал", 15, true, P.Accent)
@@ -215,6 +236,29 @@ fun Detail(s: AppState, vm: PolyaViewModel) {
                 TextButton(onClick = { confirm = false }) { T("Отмена", 15, false, P.Muted) }
             },
         )
+}
+
+@Composable
+fun FollowChip(userId: String, s: AppState, vm: PolyaViewModel) {
+    if (userId.isBlank() || userId == s.local.userId) return
+    val followed = userId in s.local.follows
+    Box(
+        Modifier.height(26.dp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(if (followed) P.Raised else P.Accent.copy(alpha = .16f))
+            .clickable { vm.toggleFollow(userId) }
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        T(
+            if (followed) "Вы подписаны" else "Подписаться",
+            11,
+            true,
+            if (followed) P.Muted else P.Accent,
+            lineHeight = 15,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -232,8 +276,29 @@ fun ReviewAuthor(review: Review, showScore: Boolean = false) {
 }
 
 @Composable
+fun ReviewAuthor(review: Review, s: AppState, vm: PolyaViewModel, showScore: Boolean = false) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Avatar(review.initials, 37, alt = review.user == "maria.v")
+        SpacerW(11)
+        Column(Modifier.weight(1f)) {
+            T(review.user, 14, true, lineHeight = 20)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                T(review.time, 12, false, P.Muted, lineHeight = 17)
+                if (review.userId.isNotBlank()) {
+                    SpacerW(8)
+                    FollowChip(review.userId, s, vm)
+                }
+            }
+        }
+        if (showScore)
+            T(formatRating(review.rating), 30, true, P.Accent, lineHeight = 37, spacing = -1.2f)
+    }
+}
+
+@Composable
 fun ReviewActions(review: Review, s: AppState, vm: PolyaViewModel) {
     val liked = review.id in s.local.likes
+    val pendingComments = s.local.pendingComments.count { it.reviewId == review.id }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.heightIn(min = 42.dp).clip(RoundedCornerShape(6.dp)).clickable {
@@ -244,7 +309,7 @@ fun ReviewActions(review: Review, s: AppState, vm: PolyaViewModel) {
             Glyph(R.drawable.ic_heart, "Нравится", 19, if (liked) P.Accent else P.Muted)
             SpacerW(5)
             T(
-                (review.likes + if (liked) 1 else 0).toString(),
+                review.displayLikes(liked).toString(),
                 13,
                 false,
                 if (liked) P.Accent else P.Muted,
@@ -253,14 +318,14 @@ fun ReviewActions(review: Review, s: AppState, vm: PolyaViewModel) {
         }
         SpacerW(23)
         Row(
-            Modifier.heightIn(min = 42.dp).clickable {
-                vm.note("Комментарии будут доступны после подключения сообщества.")
+            Modifier.heightIn(min = 42.dp).clip(RoundedCornerShape(6.dp)).clickable {
+                vm.openComments(review)
             },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Glyph(R.drawable.ic_chat, "Комментарии", 19, P.Muted)
             SpacerW(6)
-            T(review.comments.toString(), 13, false, P.Muted, lineHeight = 18)
+            T((review.comments + pendingComments).toString(), 13, false, P.Muted, lineHeight = 18)
         }
         Spacer(Modifier.weight(1f))
         IconAction(
@@ -277,9 +342,10 @@ fun ReviewActions(review: Review, s: AppState, vm: PolyaViewModel) {
 @Composable
 fun Reviews(s: AppState, vm: PolyaViewModel) {
     LaunchedEffect(s.dictionarySettings) { vm.refreshReviews() }
+    val source = s.publicReviews
     val reviews =
-        if (s.newReviews) Demo.reviews.sortedBy { it.ageHours }
-        else Demo.reviews.sortedByDescending { it.likes }
+        if (s.newReviews) source.sortedBy { it.ageHours }
+        else source.sortedByDescending { it.likes }
     Column(Modifier.fillMaxSize()) {
         Header(
             "Рецензии",
@@ -292,7 +358,12 @@ fun Reviews(s: AppState, vm: PolyaViewModel) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             PButton("Мои рецензии", { vm.go(Screen.DRAFTS) }, Modifier.weight(1f), secondary = true)
-            PButton("Читатели", { vm.go(Screen.READERS) }, Modifier.weight(1f), secondary = true)
+            PButton(
+                "Подписки",
+                { vm.go(Screen.SUBSCRIPTIONS) },
+                Modifier.weight(1f),
+                secondary = true,
+            )
         }
         SpacerH(10)
         Box(Modifier.padding(horizontal = 24.dp)) {
@@ -327,46 +398,55 @@ fun Reviews(s: AppState, vm: PolyaViewModel) {
                 Rule()
                 SpacerH(16)
             }
-            if (s.published.isEmpty())
-                item {
-                    T("Пример ленты", 13, false, P.Muted)
-                    SpacerH(10)
-                }
-            items(if (s.published.isEmpty()) reviews else emptyList(), key = { it.id }) { review ->
-                val book = Demo.books.first { it.id == review.bookId }
-                ReviewAuthor(review)
+            if (reviews.isEmpty() && s.published.isEmpty())
+                item(key = "empty") { Empty("Пока нет опубликованных рецензий.") }
+            items(reviews, key = { "review-" + it.id }) { review ->
+                val book = s.books.firstOrNull { it.id == review.bookId }
+                ReviewAuthor(review, s, vm)
                 SpacerH(12)
-                Row(
-                    Modifier.fillMaxWidth().clickable { vm.detail(book) },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.width(3.dp)
-                            .height(67.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(P.Dim)
-                    )
-                    SpacerW(10)
-                    Cover(book, 47.dp, 67.dp)
-                    SpacerW(12)
-                    Column(Modifier.weight(1f)) {
-                        T(book.title, 16, true, lineHeight = 22, maxLines = 2)
-                        T(book.author, 13, false, P.Muted, lineHeight = 18, maxLines = 2)
+                if (book != null) {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.detail(book) },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.width(3.dp)
+                                .height(67.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(P.Dim)
+                        )
+                        SpacerW(10)
+                        Cover(book, 47.dp, 67.dp)
+                        SpacerW(12)
+                        Column(Modifier.weight(1f)) {
+                            T(book.title, 16, true, lineHeight = 22, maxLines = 2)
+                            T(book.author, 13, false, P.Muted, lineHeight = 18, maxLines = 2)
+                        }
+                        SpacerW(7)
+                        T(
+                            formatRating(review.rating),
+                            34,
+                            true,
+                            P.Accent,
+                            lineHeight = 42,
+                            spacing = -1.8f,
+                        )
                     }
-                    SpacerW(7)
-                    T(
-                        formatRating(review.rating),
-                        34,
-                        true,
-                        P.Accent,
-                        lineHeight = 42,
-                        spacing = -1.8f,
-                    )
+                    SpacerH(15)
                 }
-                SpacerH(15)
                 T(review.title, 19, true, lineHeight = 24, spacing = -.3f)
                 SpacerH(7)
-                T(review.body, 15, false, P.Muted, lineHeight = 22)
+                if (review.spoilers) {
+                    var reveal by rememberSaveable(review.id) { mutableStateOf(false) }
+                    if (reveal) T(review.body, 15, false, P.Muted, lineHeight = 22)
+                    else
+                        PButton(
+                            "Показать спойлер",
+                            { reveal = true },
+                            Modifier.fillMaxWidth(),
+                            secondary = true,
+                        )
+                } else T(review.body, 15, false, P.Muted, lineHeight = 22)
                 SpacerH(4)
                 ReviewActions(review, s, vm)
                 SpacerH(10)
@@ -381,11 +461,14 @@ fun Reviews(s: AppState, vm: PolyaViewModel) {
 @Composable
 fun Search(s: AppState, vm: PolyaViewModel) {
     var query by rememberSaveable { mutableStateOf("") }
+    val q = query.trim()
     val found =
         s.books.filter {
             query.isBlank() ||
-                it.title.contains(query.trim(), true) ||
-                it.author.contains(query.trim(), true)
+                it.title.contains(q, true) ||
+                it.author.contains(q, true) ||
+                it.genres.any { g -> g.contains(q, true) } ||
+                it.description.contains(q, true)
         }
     Column(Modifier.fillMaxSize()) {
         Header("Поиск")

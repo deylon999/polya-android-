@@ -92,6 +92,10 @@ fun PdfReader(s: AppState, vm: PolyaViewModel) {
         }
     }
     val owner = LocalLifecycleOwner.current
+    DisposableEffect(book.id) {
+        vm.startReadingSession(book.id)
+        onDispose { vm.stopReadingSession() }
+    }
     val pageReady by rememberUpdatedState(image != null)
     LaunchedEffect(owner, book.id, paused) {
         if (!paused)

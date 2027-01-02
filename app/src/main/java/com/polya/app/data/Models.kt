@@ -16,12 +16,18 @@ data class Book(
     val lightCover: Boolean = false,
     val metadata: String = "",
     val difficulty: String = "Средняя сложность",
+    val genres: List<String> = emptyList(),
     val ratingTenths: Int? = null,
     val ratingCount: String = "",
     val reviewCount: Int = 0,
     val description: String = "",
     val imported: Boolean = false,
     val chapterCount: Int = 0,
+    // For a local EPUB that deduplicated into an existing catalog entry the
+    // visible book keeps the catalog id, while the actual file lives under
+    // contentId. This prevents duplicate cards and keeps reviews/ratings linked.
+    val contentId: String? = null,
+    val source: String = "demo",
     val format: BookFormat = BookFormat.EPUB,
 )
 
@@ -38,6 +44,46 @@ data class Review(
     val body: String,
     val likes: Int,
     val comments: Int,
+    val status: String = "approved",
+    val spoilers: Boolean = false,
+    val moderationNote: String = "",
+    val createdAt: Long = 0,
+    val userId: String = "",
+    // Filled by the server for the requesting user; null means the state is
+    // not known (offline demo data) and the local toggle adds one.
+    val likedByMe: Boolean? = null,
+)
+
+@Immutable
+data class Comment(
+    val id: String,
+    val reviewId: String,
+    val user: String,
+    val initials: String,
+    val body: String,
+    val createdAt: Long = 0,
+    val userId: String = "",
+    val pending: Boolean = false,
+)
+
+@Immutable
+data class UserProfile(
+    val id: String,
+    val name: String,
+    val initials: String,
+    val reviewsCount: Int = 0,
+    val followersCount: Int = 0,
+    val followingCount: Int = 0,
+    val isFollowing: Boolean = false,
+)
+
+@Immutable
+data class ReadingSession(
+    val id: String,
+    val bookId: String,
+    val date: String,
+    val startedAt: Long,
+    val seconds: Int = 0,
 )
 
 @Immutable
@@ -85,14 +131,41 @@ data class ReviewDraft(
     val authorId: String = "",
     val authorName: String = "",
     val authorHandle: String = "",
+    val remoteId: String? = null,
+    val moderationNote: String = "",
 )
+
+@Immutable data class Recommendation(val book: Book, val score: Double, val reason: String)
 
 enum class ReviewStatus(val label: String) {
     DRAFT("Черновик"),
     PENDING("На модерации"),
     APPROVED("Опубликовано"),
-    REJECTED("Отклонено"),
+    REJECTED("Отклонено");
+
+    companion object {
+        fun fromApi(raw: String): ReviewStatus =
+            when (raw.trim().lowercase(Locale.ROOT)) {
+                "pending" -> PENDING
+                "approved" -> APPROVED
+                "rejected" -> REJECTED
+                else -> DRAFT
+            }
+    }
 }
+
+val ReviewStatus.apiValue: String
+    get() =
+        when (this) {
+            ReviewStatus.DRAFT -> "local"
+            ReviewStatus.PENDING -> "pending"
+            ReviewStatus.APPROVED -> "approved"
+            ReviewStatus.REJECTED -> "rejected"
+        }
+
+const val ReviewPending = "pending"
+const val ReviewApproved = "approved"
+const val ReviewRejected = "rejected"
 
 enum class BookFormat {
     EPUB,
@@ -268,6 +341,10 @@ enum class Screen {
     PROFILE_EDIT,
     PUBLIC_PROFILE,
     READERS,
+    ADMIN,
+    COMMENTS,
+    SUBSCRIPTIONS,
+    STATS,
 }
 
 object Demo {
@@ -281,9 +358,10 @@ object Demo {
                 R.drawable.cover_remarque,
                 0xFF222C3C,
                 metadata = "Роман · 1936",
+                genres = listOf("Классика", "Драма", "Роман"),
                 ratingTenths = 89,
                 ratingCount = "2 078",
-                reviewCount = 236,
+                reviewCount = 4,
                 description =
                     "Трое друзей пытаются найти опору в Германии между войнами. История о любви, дружбе и утрате.",
             ),
@@ -296,9 +374,10 @@ object Demo {
                 0xFFD4DDEA,
                 true,
                 "Научная фантастика · 1961",
+                genres = listOf("Фантастика", "Философия"),
                 ratingTenths = 87,
                 ratingCount = "1 285",
-                reviewCount = 118,
+                reviewCount = 2,
                 description =
                     "Учёные исследуют загадочную планету, которая заставляет их столкнуться с собственными воспоминаниями.",
             ),
@@ -310,11 +389,120 @@ object Demo {
                 R.drawable.cover_orwell,
                 0xFF29392E,
                 metadata = "Антиутопия · 1949",
+                genres = listOf("Антиутопия", "Фантастика", "Философия"),
                 ratingTenths = 89,
                 ratingCount = "2 451",
-                reviewCount = 312,
+                reviewCount = 2,
                 description =
                     "В мире тотального контроля Уинстон пытается сохранить право на собственные мысли и сомнения.",
+            ),
+            Book(
+                "mst",
+                "Мастер и Маргарита",
+                "Михаил Булгаков",
+                "Михаил Булгаков",
+                null,
+                0xFF3A2B32,
+                metadata = "Роман · 1967",
+                genres = listOf("Классика", "Роман", "Мистика"),
+                ratingTenths = 94,
+                ratingCount = "3 420",
+                reviewCount = 1,
+                description =
+                    "Роман о любви, творчестве и свободе, где сатира переплетается с философской притчей.",
+            ),
+            Book(
+                "pre",
+                "Преступление и наказание",
+                "Фёдор Достоевский",
+                "Ф. М. Достоевский",
+                null,
+                0xFF4A2A25,
+                metadata = "Классика · 1866",
+                difficulty = "Высокая сложность",
+                genres = listOf("Классика", "Драма", "Психология"),
+                ratingTenths = 92,
+                ratingCount = "2 810",
+                reviewCount = 2,
+                description =
+                    "История бывшего студента, который пытается проверить границы собственной совести.",
+            ),
+            Book(
+                "lit",
+                "Маленький принц",
+                "Антуан де Сент-Экзюпери",
+                "А. де Сент-Экзюпери",
+                null,
+                0xFF314A58,
+                metadata = "Философская сказка · 1943",
+                difficulty = "Лёгкая",
+                genres = listOf("Философия", "Классика"),
+                ratingTenths = 91,
+                ratingCount = "4 102",
+                reviewCount = 1,
+                description = "Тихая притча о дружбе, ответственности и умении видеть главное.",
+            ),
+            Book(
+                "f451",
+                "451 градус по Фаренгейту",
+                "Рэй Брэдбери",
+                "Рэй Брэдбери",
+                null,
+                0xFF4A3328,
+                metadata = "Антиутопия · 1953",
+                genres = listOf("Антиутопия", "Фантастика"),
+                ratingTenths = 88,
+                ratingCount = "1 930",
+                reviewCount = 1,
+                description =
+                    "Пожарный Гай Монтэг сжигает книги, пока одна встреча не заставляет его усомниться в устройстве мира.",
+            ),
+            Book(
+                "we",
+                "Мы",
+                "Евгений Замятин",
+                "Евгений Замятин",
+                null,
+                0xFF2D3A3F,
+                metadata = "Антиутопия · 1920",
+                genres = listOf("Антиутопия", "Фантастика", "Философия"),
+                ratingTenths = 85,
+                ratingCount = "940",
+                reviewCount = 2,
+                description =
+                    "Город будущего из стекла и чисел, где человек превращён в винтик единого механизма.",
+            ),
+            Book(
+                "dune",
+                "Дюна",
+                "Фрэнк Герберт",
+                "Фрэнк Герберт",
+                null,
+                0xFF55402A,
+                metadata = "Научная фантастика · 1965",
+                difficulty = "Высокая сложность",
+                genres = listOf("Фантастика", "Философия"),
+                ratingTenths = 90,
+                ratingCount = "2 200",
+                reviewCount = 2,
+                description =
+                    "Пустынная планета Арракис, борьба за пряность и взросление наследника великого дома.",
+            ),
+            Book(
+                "sher",
+                "Приключения Шерлока Холмса",
+                "Артур Конан Дойл",
+                "Артур Конан Дойл",
+                null,
+                0xFF3B4435,
+                metadata = "Детектив · 1892",
+                difficulty = "Лёгкая",
+                genres = listOf("Детектив", "Классика"),
+                ratingTenths = 89,
+                ratingCount = "1 650",
+                reviewCount = 1,
+                description =
+                    "Сборник историй о знаменитом сыщике, который раскрывает дела силой наблюдения и логики.",
             ),
         )
     val reviews =
@@ -330,7 +518,8 @@ object Demo {
                 "Дружба сильнее времени",
                 "Ремарк не идеализирует героев. Именно поэтому их дружба кажется настоящей.",
                 128,
-                12,
+                2,
+                userId = "alex.s",
             ),
             Review(
                 "r2",
@@ -343,7 +532,8 @@ object Demo {
                 "Не про космос, а про нас",
                 "Лем заставляет задуматься: можно ли понять чужой разум, если не понимаешь себя?",
                 87,
-                9,
+                1,
+                userId = "maria.v",
             ),
             Review(
                 "r3",
@@ -356,7 +546,8 @@ object Demo {
                 "Тихая сила этой книги",
                 "Ремарк не объясняет, как надо жить. Он показывает, почему важно быть рядом.",
                 94,
-                6,
+                1,
+                userId = "maria.v",
             ),
             Review(
                 "r4",
@@ -369,7 +560,44 @@ object Demo {
                 "Свобода начинается с мысли",
                 "Книга о цене правды и способности оставаться собой.",
                 41,
-                3,
+                1,
+                userId = "alex.s",
+            ),
+        )
+    val comments =
+        listOf(
+            Comment(
+                "c1",
+                "r1",
+                "maria.v",
+                "МВ",
+                "Согласна: дружба здесь важнее любых событий.",
+                userId = "maria.v",
+            ),
+            Comment(
+                "c2",
+                "r1",
+                "ivan.p",
+                "ИП",
+                "Перечитываю каждый год и каждый раз нахожу что-то новое.",
+                userId = "ivan.p",
+            ),
+            Comment(
+                "c3",
+                "r2",
+                "alex.s",
+                "АС",
+                "Тоже увидел здесь прежде всего историю о человеке.",
+                userId = "alex.s",
+            ),
+            Comment("c4", "r3", "lena.k", "ЛК", "Очень точная формулировка.", userId = "lena.k"),
+            Comment(
+                "c5",
+                "r4",
+                "maria.v",
+                "МВ",
+                "Мысль — последняя свобода, да.",
+                userId = "maria.v",
             ),
         )
     val vanity =
@@ -416,8 +644,32 @@ object Demo {
         "Ремарк показывает, как люди сохраняют человечность, когда мир становится чужим. Здесь важны не только события, но и то, что происходит между героями."
 }
 
-fun formatRating(tenths: Int): String =
-    "${tenths.coerceIn(0,100) / 10},${tenths.coerceIn(0,100) % 10}"
+fun formatRating(tenths: Int): String {
+    val value = tenths.coerceIn(0, 100)
+    return "${value / 10},${value % 10}"
+}
+
+fun formatCount(value: Int): String =
+    String.format(Locale.ROOT, "%,d", value).replace(',', ' ').replace('\u00A0', ' ')
+
+fun formatDuration(totalSeconds: Int): String {
+    val seconds = totalSeconds.coerceAtLeast(0)
+    val hours = seconds / 3600
+    val minutes = (seconds % 3600) / 60
+    return when {
+        hours > 0 && minutes > 0 -> "$hours ч $minutes мин"
+        hours > 0 -> "$hours ч"
+        minutes > 0 -> "$minutes мин"
+        seconds > 0 -> "$seconds сек"
+        else -> "0 мин"
+    }
+}
+
+/** Total like counter taking the pending local toggle into account. */
+fun Review.displayLikes(likedLocally: Boolean): Int {
+    val delta = (if (likedLocally) 1 else 0) - (if (likedByMe == true) 1 else 0)
+    return (likes + delta).coerceAtLeast(0)
+}
 
 fun normalizeWord(text: String): String = text.trim().lowercase(Locale.ROOT).replace('ё', 'е')
 
