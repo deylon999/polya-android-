@@ -37,6 +37,14 @@ jobs:
           go-version-file: server/go.mod
           cache: false
       - run: go mod download github.com/lib/pq
+      - name: Check Go formatting
+        shell: bash
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [[ -n "$unformatted" ]]; then
+            printf 'Run gofmt -w on:\n%s\n' "$unformatted"
+            exit 1
+          fi
       - run: go vet ./...
       - run: go test -race ./...
       - run: go build -trimpath ./...
