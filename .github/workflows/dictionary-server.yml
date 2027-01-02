@@ -1,7 +1,7 @@
 name: Dictionary server
 on:
   push:
-    branches: [main]
+    branches: [main, "integration/**"]
     paths:
       - 'server/**'
       - '.github/workflows/dictionary-server.yml'

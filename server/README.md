@@ -37,18 +37,47 @@ curl -X POST -H "Authorization: Bearer $POLYA_ADMIN_TOKEN" -H "Content-Type: app
 
 For rejection use decision `rejected` and a reason. No moderator web dashboard yet. A reader confirms that the book was read; the server does not attempt to verify a physical book. Review uniqueness works per user and book identifier; imported books currently have device-local identifiers. A shared ISBN/catalog and cross-device library sync are future work.
 
-## Community JSON API (combined build)
+## Community API (PostgreSQL)
 
-The same binary also serves the offline-first community API under `/api/...`:
+The server requires `DATABASE_URL`. Catalog metadata, ratings, reviews,
+comments, likes, subscriptions and sync fields are stored in PostgreSQL.
+The old JSON store is not mounted as a runtime API.
 
-- `GET /api/catalog`, `GET /api/books/{id}`, `GET /api/recommendations`
-- `GET /api/reviews`, `GET /api/reviews/mine`, `POST /api/reviews`
-- `POST /api/reviews/{id}/like`, `GET|POST /api/reviews/{id}/comments`
-- `POST /api/ratings`, `GET /api/users/{id}`, `POST /api/users/{id}/follow`, `GET /api/subscriptions`, `GET /api/feed`
-- `POST|GET /api/sync` (last-write-wins fields such as `want.*`, `finished.*`, `pos.*`, `rating.*`, `like.*`, `follow.*`, `readsec.*`, `seconds.*`, `word.*`, `draft.*`)
-- Moderation: `GET /api/admin/reviews?status=pending|approved|rejected`, `POST /api/admin/reviews/{id}/approve`, `POST /api/admin/reviews/{id}/reject`, `POST /api/admin/books` — require `X-Admin-Token`.
+- `GET /api/catalog`, `GET /api/books/{id}`, `GET /api/reviews` and public comments/profiles are read-only public routes.
+- Private reads and writes require an account session as `Authorization: Bearer <session>`.
+  Client-supplied user IDs and display names cannot establish identity.
+- Review submission and edits use `PUT /v1/reviews/mine` with a stable ID and revision.
+  The legacy `POST /api/reviews` returns 410 after authentication.
+- Ratings, likes, comments and following use the same user IDs and approved reviews.
+  Comments require a client-generated `clientId` for idempotent retries.
+- Moderation in the Android client uses a server-assigned moderator role and current review revision.
+  The separate `POLYA_ADMIN_TOKEN` is optional and only for the existing server-side /v1 moderation CLI.
+  Never configure it on a reader device.
+- To grant a role, connect to the database as the deployment operator and run:
 
-Configuration: `POLYA_ADDR` (default `127.0.0.1:8080`), `POLYA_DATA` (community store, default `polya-data.json`), `POLYA_REVIEWS_DATA` (JSON fallback for `/v1` reviews when `DATABASE_URL` is not set, default `polya-reviews.json`), `POLYA_ADMIN_TOKEN` (optional; if unset the community API accepts the dev token `polya-admin-dev`), `POLYA_ACCESS_TOKEN`, `OPENAI_API_KEY`, `DATABASE_URL`. PostgreSQL is optional for local runs; without it accounts/profiles and PostgreSQL-backed `/v1` reviews are disabled, while the `/api` community endpoints, `/v1/words/explain`, `/healthz` and the JSON `/v1/reviews` fallback remain available.
+  ```sql
+  UPDATE polya_users SET is_moderator = true WHERE email = 'moderator@example.com';
+  ```
+
+  Revoke by setting `is_moderator = false`. No client endpoint can grant this role.
+
+### Legacy JSON migration
+
+At startup the server checks `POLYA_DATA` (default `polya-data.json`) and
+`POLYA_REVIEWS_DATA` (default `polya-reviews.json`). If present, the files are
+copied byte-for-byte to the private `polya_legacy_archive` table, deduplicated
+by SHA-256. Existing JSON files are never overwritten. Catalog metadata from the
+community file is imported, excluding old demonstration ratings. Legacy user IDs
+were not authenticated, so private state, ratings and reviews are **not**
+automatically assigned to registered accounts. A verified ownership mapping is
+required before those records can be activated. Backup original data before
+deployment and mount the old files read-only if they are outside the container.
+
+Sync data is scoped to the authenticated account, with bounded known fields,
+transactional last-write-wins ordering, deletion markers and limits. Draft
+content and moderation status are excluded from generic sync. Actual EPUB/FB2/PDF
+files, contextual dictionary definitions and review drafts remain local.
+Full multi-account local-library switching and incremental sync are not yet implemented.
 
 ## Tests
 
