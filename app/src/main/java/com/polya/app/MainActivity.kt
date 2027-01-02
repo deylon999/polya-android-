@@ -70,6 +70,10 @@ class MainActivity:ComponentActivity(){
                             Screen.SETTINGS -> Settings(s,vm)
                             Screen.PDF_READER -> PdfReader(s,vm)
                             Screen.ACCOUNT -> AccountScreen(s,vm)
+                            Screen.STUDY -> StudyScreen(s,vm)
+                            Screen.PROFILE_EDIT -> ProfileEdit(s,vm)
+                            Screen.PUBLIC_PROFILE -> PublicProfileScreen(s,vm)
+                            Screen.READERS -> ReadersScreen(s,vm)
                         }
                     }
                     SnackbarHost(snackbar,Modifier.align(Alignment.BottomCenter).padding(horizontal=16.dp,vertical=12.dp)){data->

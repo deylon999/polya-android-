@@ -110,17 +110,35 @@ import androidx.lifecycle.repeatOnLifecycle
     }
 }
 @Composable fun Profile(s:AppState,vm:PolyaViewModel){
-    LaunchedEffect(s.dictionarySettings){vm.refreshReviews()}
+    LaunchedEffect(s.dictionarySettings){vm.refreshReviews();vm.loadOwnProfile()}
+    val profile=s.ownProfile
     Column(Modifier.fillMaxSize()){
         Header("Профиль",vm::back)
-        Column(Modifier.padding(24.dp)){
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
-                Avatar("ДС",64);SpacerW(14);Column{T("Мой профиль",23,true);T("Локальная версия",14,false,P.Muted)}
-            };SpacerH(26);Rule();SpacerH(20)
+                Avatar(profile?.initials?:"Я",64);SpacerW(14)
+                Column(Modifier.weight(1f)){T(profile?.displayName?.ifBlank{"Мой профиль"}?:"Мой профиль",23,true)
+                    T(if(profile?.handle?.isNotBlank()==true)"@"+profile.handle else if(s.dictionarySettings.accountId.isBlank())"Локальный профиль" else "Настрой имя и ник",14,false,P.Muted)}
+            };SpacerH(18)
+            if(s.dictionarySettings.accountId.isNotBlank()){
+                if(profile?.isPublic==true){
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        PButton("Редактировать",{vm.go(Screen.PROFILE_EDIT)},Modifier.weight(1f),secondary=true)
+                        PButton("Мой профиль",{vm.openPublicProfile(profile.id)},Modifier.weight(1f))
+                    }
+                }else PButton("Настроить публичный профиль",{vm.go(Screen.PROFILE_EDIT)},Modifier.fillMaxWidth())
+            }else PButton("Войти в аккаунт",{vm.go(Screen.ACCOUNT)},Modifier.fillMaxWidth())
+            SpacerH(20)
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)){
+                ProfileStat(s.local.finished.size.toString(),"Прочитано здесь",Modifier.weight(1f))
+                ProfileStat(s.vocabulary.size.toString(),"Слов в словаре",Modifier.weight(1f))
+            }
+            SpacerH(20);Rule();SpacerH(16)
             PButton("Мои рецензии · ${s.myDrafts.count{it.status==ReviewStatus.PENDING}} на проверке",{vm.go(Screen.DRAFTS)},Modifier.fillMaxWidth(),secondary=true)
-            SpacerH(12);PButton("Мой словарь",{vm.go(Screen.WORDS)},Modifier.fillMaxWidth(),secondary=true)
-            SpacerH(12);PButton("Настройки чтения",{vm.go(Screen.SETTINGS)},Modifier.fillMaxWidth(),secondary=true)
-            SpacerH(12);PButton("Аккаунт",{vm.go(Screen.ACCOUNT)},Modifier.fillMaxWidth(),secondary=true)
+            SpacerH(10);PButton("Мой словарь",{vm.go(Screen.WORDS)},Modifier.fillMaxWidth(),secondary=true)
+            SpacerH(10);PButton("Найти читателей",{vm.go(Screen.READERS)},Modifier.fillMaxWidth(),secondary=true)
+            SpacerH(10);PButton("Настройки чтения",{vm.go(Screen.SETTINGS)},Modifier.fillMaxWidth(),secondary=true)
+            SpacerH(10);PButton("Аккаунт",{vm.go(Screen.ACCOUNT)},Modifier.fillMaxWidth(),secondary=true)
         }
     }
 }

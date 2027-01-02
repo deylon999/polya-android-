@@ -43,7 +43,7 @@ data class ReviewDraft(val bookId: String, val rating: Int, val title: String, v
                        val spoilers: Boolean, val timestamp: Long = System.currentTimeMillis(),
                        val id:String = java.util.UUID.randomUUID().toString(), val status:ReviewStatus=ReviewStatus.DRAFT,
                        val revision:Int=0, val reason:String="", val scope:String="",
-                       val bookTitle:String="", val bookAuthor:String="")
+                       val bookTitle:String="", val bookAuthor:String="", val authorId:String="",val authorName:String="",val authorHandle:String="")
 enum class ReviewStatus(val label:String) { DRAFT("Черновик"), PENDING("На модерации"), APPROVED("Опубликовано"), REJECTED("Отклонено") }
 enum class BookFormat { EPUB, FB2, PDF }
 enum class ReaderTheme(val label:String) { LIGHT("Светлая"), SEPIA("Бежевая"), DARK("Тёмная") }
@@ -103,7 +103,7 @@ fun readingUnits(text:String):Int{
 }
 
 enum class Shelf { READING, WANT, FINISHED }
-enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, WORD_DETAIL, PROFILE, DRAFTS, SETTINGS, PDF_READER, ACCOUNT }
+enum class Screen { HOME, SEARCH, REVIEWS, LIBRARY, DETAIL, EDITOR, READER, WORDS, WORD_DETAIL, PROFILE, DRAFTS, SETTINGS, PDF_READER, ACCOUNT, STUDY, PROFILE_EDIT, PUBLIC_PROFILE, READERS }
 object Demo {
     val books = listOf(
         Book("rem", "Три товарища", "Эрих Мария Ремарк", "Э. М. Ремарк", R.drawable.cover_remarque,

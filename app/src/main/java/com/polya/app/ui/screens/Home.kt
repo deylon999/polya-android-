@@ -22,7 +22,7 @@ import java.time.LocalDate
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal=24.dp),verticalAlignment=Alignment.CenterVertically){
             Box(Modifier.width(4.dp).height(29.dp).clip(RoundedCornerShape(2.dp)).background(P.Accent))
             SpacerW(8);T("поля.",34,true,modifier=Modifier.weight(1f),lineHeight=42,spacing=-1.9f)
-            Avatar("ДС",38,{vm.go(Screen.PROFILE)})
+            Avatar(s.ownProfile?.initials?:"Я",38,{vm.go(Screen.PROFILE)})
         }
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(start=24.dp,end=24.dp,bottom=12.dp)){
             item(key="streak"){Streak(s,vm);SpacerH(18);Rule()}

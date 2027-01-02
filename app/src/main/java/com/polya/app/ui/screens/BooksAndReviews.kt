@@ -67,6 +67,7 @@ import com.polya.app.ui.theme.P
             }
             item(key="reviewhead"){SpacerH(13);Section("Рецензии · ${s.published.count{it.bookId==book.id}}","Все"){vm.tab(Screen.REVIEWS)};SpacerH(10)}
             items(s.published.filter{it.bookId==book.id},key={"book-review-"+it.id}){r->
+                PublishedReaderLink(r,vm);SpacerH(6)
                 Row(verticalAlignment=Alignment.CenterVertically){T(r.title,17,true,modifier=Modifier.weight(1f));T(formatRating(r.rating),26,true,P.Accent)}
                 SpacerH(8)
                 if(r.spoilers){var reveal by rememberSaveable(r.id){mutableStateOf(false)}
@@ -111,11 +112,12 @@ import com.polya.app.ui.theme.P
     val reviews=if(s.newReviews)Demo.reviews.sortedBy{it.ageHours} else Demo.reviews.sortedByDescending{it.likes}
     Column(Modifier.fillMaxSize()){
         Header("Рецензии",action=R.drawable.ic_search,actionLabel="Поиск",onAction={vm.tab(Screen.SEARCH)})
-        Box(Modifier.padding(horizontal=24.dp)){PButton("Мои рецензии",{vm.go(Screen.DRAFTS)},Modifier.fillMaxWidth(),secondary=true)}
+        Row(Modifier.padding(horizontal=24.dp),horizontalArrangement=Arrangement.spacedBy(10.dp)){PButton("Мои рецензии",{vm.go(Screen.DRAFTS)},Modifier.weight(1f),secondary=true);PButton("Читатели",{vm.go(Screen.READERS)},Modifier.weight(1f),secondary=true)}
         SpacerH(10)
         Box(Modifier.padding(horizontal=24.dp)){Tabs(listOf("Популярные","Новые"),if(s.newReviews)1 else 0,{vm.sort(it==1)})}
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(start=24.dp,end=24.dp,top=12.dp,bottom=12.dp)){
             items(s.published,key={"published-"+it.id}){review->
+                PublishedReaderLink(review,vm);SpacerH(6)
                 T(review.bookTitle,14,true,P.Muted);SpacerH(8)
                 Row(verticalAlignment=Alignment.CenterVertically){T(review.title,19,true,modifier=Modifier.weight(1f));T(formatRating(review.rating),30,true,P.Accent)}
                 SpacerH(7)

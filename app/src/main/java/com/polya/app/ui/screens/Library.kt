@@ -74,6 +74,9 @@ import com.polya.app.ui.theme.P
 @Composable fun Words(s:AppState,vm:PolyaViewModel){
     var query by rememberSaveable{mutableStateOf("")}
     var connection by remember{mutableStateOf(false)}
+    var now by remember{mutableLongStateOf(System.currentTimeMillis())}
+    LaunchedEffect(Unit){while(true){now=System.currentTimeMillis();kotlinx.coroutines.delay(30_000)}}
+    val due=remember(s.vocabulary,s.study,now){dueStudy(s.vocabulary,s.study,now).size}
     val filtered=remember(s.vocabulary,query){s.vocabulary.filter{it.title.contains(query.trim(),true)||it.meaning.contains(query.trim(),true)}}
     Column(Modifier.fillMaxSize()){
         Header("Словарь",vm::back,R.drawable.ic_more,"Подключение ИИ-словаря",{connection=true})
@@ -81,6 +84,13 @@ import com.polya.app.ui.theme.P
             InputField(query,{query=it},"Найти слово",maxLength=80)
             SpacerH(10)
             T("${s.vocabulary.size} сохранённых слов",13,false,P.Muted,lineHeight=19)
+            if(s.vocabulary.isNotEmpty()){
+                SpacerH(14)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(P.Surface).padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){T(if(due>0)"К повторению: $due" else "На сегодня всё",17,true);T("Интервальное запоминание",12,false,P.Muted)}
+                    SpacerW(8);PButton("Начать",vm::startStudy,height=42,enabled=due>0&&!s.studyBusy)
+                }
+            }
             if(!s.dictionarySettings.configured){
                 SpacerH(12);PButton("Подключить ИИ-словарь",{connection=true},Modifier.fillMaxWidth(),secondary=true)
             }

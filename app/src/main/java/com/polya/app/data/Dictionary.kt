@@ -74,13 +74,42 @@ internal fun JSONObject.toWord(): Word = Word(
     sense = stringOrNull("sense"), ai = optBoolean("ai")
 )
 
-class DictionaryStore(context: Context) : SQLiteOpenHelper(context, "polya_dictionary.db", null, 1) {
+class DictionaryStore(context: Context) : SQLiteOpenHelper(context, "polya_dictionary.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE saved (id TEXT PRIMARY KEY, payload TEXT NOT NULL, saved_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE cache (id TEXT PRIMARY KEY, payload TEXT NOT NULL, touched_at INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE metadata (id TEXT PRIMARY KEY)")
+        createStudy(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    private fun createStudy(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS study (id TEXT PRIMARY KEY, level INTEGER NOT NULL, due_at INTEGER NOT NULL, attempts INTEGER NOT NULL)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if(oldVersion<2)createStudy(db)
+    }
+    private fun progressNow(db:SQLiteDatabase):Map<String,StudyProgress> =
+        db.rawQuery("SELECT study.id,level,due_at,attempts FROM study JOIN saved ON saved.id=study.id",null).use{c->
+            buildMap{while(c.moveToNext()){
+                val key=c.getString(0);put(key,StudyProgress(key,c.getInt(1),c.getLong(2),c.getInt(3)))
+            }}
+        }
+    suspend fun studyProgress():Map<String,StudyProgress> = withContext(Dispatchers.IO){progressNow(readableDatabase)}
+    suspend fun grade(key:String,grade:StudyGrade,now:Long):Map<String,StudyProgress> = withContext(Dispatchers.IO){
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            val exists=db.rawQuery("SELECT 1 FROM saved WHERE id=?",arrayOf(key)).use{it.moveToFirst()}
+            check(exists){"Слово удалено из словаря."}
+            val previous=db.rawQuery("SELECT level,due_at,attempts FROM study WHERE id=?",arrayOf(key)).use{c->
+                if(c.moveToFirst())StudyProgress(key,c.getInt(0),c.getLong(1),c.getInt(2)) else StudyProgress(key)
+            }
+            val next=nextStudy(previous,grade,now)
+            val values=ContentValues().apply{put("id",key);put("level",next.level);put("due_at",next.dueAt);put("attempts",next.attempts)}
+            check(db.insertWithOnConflict("study",null,values,SQLiteDatabase.CONFLICT_REPLACE)!=-1L){"Не удалось сохранить результат."}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        progressNow(db)
+    }
     private fun values(id: String, word: Word, timeKey: String) = ContentValues().apply {
         put("id", id);put("payload", word.json().toString());put(timeKey, System.currentTimeMillis())
     }
@@ -106,8 +135,12 @@ class DictionaryStore(context: Context) : SQLiteOpenHelper(context, "polya_dicti
         }
     suspend fun setSaved(word: Word, save: Boolean): List<Word> = withContext(Dispatchers.IO) {
         val db = writableDatabase
-        if (save) db.insertWithOnConflict("saved", null, values(word.key, word, "saved_at"), SQLiteDatabase.CONFLICT_REPLACE)
-        else db.delete("saved", "id=?", arrayOf(word.key))
+        db.beginTransaction()
+        try{
+            if (save) check(db.insertWithOnConflict("saved", null, values(word.key, word, "saved_at"), SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+            else {db.delete("study","id=?",arrayOf(word.key));db.delete("saved", "id=?", arrayOf(word.key))}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
         savedNow(db)
     }
     suspend fun cached(query: WordQuery): Word? = withContext(Dispatchers.IO) {

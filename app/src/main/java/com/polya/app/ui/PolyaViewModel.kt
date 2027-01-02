@@ -32,6 +32,9 @@ data class AppState(
     val wordNotice:String?=null,
     val dictionarySettings:DictionarySettings=DictionarySettings(),
     val vocabulary:List<Word> = emptyList(),
+    val study:Map<String,StudyProgress> = emptyMap(),
+    val studySession:StudySession?=null,
+    val studyBusy:Boolean=false,
     val savingWord:Boolean=false,
     val savingDictionarySettings:Boolean=false,
     val busy:Boolean=false,
@@ -42,7 +45,17 @@ data class AppState(
     val reviewEditingId:String?=null,
     val reviewBusy:Boolean=false,
     val pdfPath:String="",
-    val published:List<ReviewDraft> = emptyList()
+    val published:List<ReviewDraft> = emptyList(),
+    val ownProfile:ReaderProfile?=null,
+    val ownProfileBusy:Boolean=false,
+    val ownProfileError:String?=null,
+    val publicReader:PublicReader?=null,
+    val publicReaderId:String="",
+    val publicReaderBusy:Boolean=false,
+    val publicReaderError:String?=null,
+    val readers:List<ReaderProfile> = emptyList(),
+    val readersBusy:Boolean=false,
+    val readersError:String?=null
 ) {
     val myDrafts by lazy { canonicalReviews(local.drafts.filter{it.scope.isBlank() || (dictionarySettings.configured&&it.scope==reviewScope(dictionarySettings))}) }
     val fontSize get()=local.reader.fontSize
@@ -63,9 +76,10 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
                 val data=repo.load()
                 val saved=try{repo.dictionary.initialize(data.savedWords)}catch(e:CancellationException){throw e}
                     catch(_:Exception){note("Не удалось открыть личный словарь.");emptyList()}
+                val study=try{repo.dictionary.studyProgress()}catch(e:CancellationException){throw e}catch(_:Exception){emptyMap()}
                 val settings=try{repo.dictionaryConfig.load()}catch(e:CancellationException){throw e}
                     catch(_:Exception){DictionarySettings()}
-                _state.update { it.copy(local=data,vocabulary=saved,dictionarySettings=settings,ready=true) };repo.save(data)
+                _state.update { it.copy(local=data,vocabulary=saved,study=study,dictionarySettings=settings,ready=true) };repo.save(data);loadOwnProfile()
             } catch(e:CancellationException){throw e}
             catch(e:Exception){_state.update{it.copy(ready=true,message="Не удалось загрузить локальные данные.")}}
         }
@@ -214,9 +228,29 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
         viewModelScope.launch{
             try{
                 val words=repo.dictionary.setSaved(word,save)
-                _state.update{it.copy(vocabulary=words,savingWord=false)}
+                val progress=repo.dictionary.studyProgress()
+                _state.update{it.copy(vocabulary=words,study=progress,savingWord=false)}
             }catch(e:CancellationException){throw e}
             catch(_:Exception){_state.update{it.copy(savingWord=false)};note("Не удалось сохранить слово.")}
+        }
+    }
+    fun startStudy(){
+        val s=_state.value;if(s.studyBusy)return
+        val queue=dueStudy(s.vocabulary,s.study,System.currentTimeMillis()).take(20)
+        if(queue.isEmpty()){note("На сегодня всё повторено.");return}
+        _state.update{it.copy(studySession=StudySession(queue.map{w->w.key}))};go(Screen.STUDY)
+    }
+    fun gradeStudy(grade:StudyGrade){
+        val s=_state.value;val session=s.studySession?:return;val key=session.currentKey?:return
+        if(s.studyBusy||s.screen!=Screen.STUDY)return
+        _state.update{it.copy(studyBusy=true)}
+        viewModelScope.launch{
+            try{
+                val progress=repo.dictionary.grade(key,grade,System.currentTimeMillis())
+                val remembered=grade==StudyGrade.GOOD||grade==StudyGrade.EASY
+                _state.update{it.copy(study=progress,studySession=session.copy(index=session.index+1,remembered=session.remembered+if(remembered)1 else 0,difficult=session.difficult+if(remembered)0 else 1))}
+            }catch(e:CancellationException){throw e}catch(e:Exception){note(e.message?:"Не удалось сохранить результат.")}
+            finally{_state.update{it.copy(studyBusy=false)}}
         }
     }
     fun want(book:Book){write{it.copy(want=toggle(it.want,book.id))};note(if(book.id in _state.value.local.want)"Добавлено в «Хочу прочитать»" else "Удалено из списка")}
@@ -237,17 +271,79 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
     fun pdfPage(delta:Int){val s=_state.value;jumpReading(s.chapter+delta)}
     private val reviews=ReviewClient()
     private val accounts=AccountClient()
+    private val profiles=ProfileClient()
+    private var profileJob:Job?=null
+    private var readerJob:Job?=null
+    fun loadOwnProfile(){
+        val s=_state.value
+        if(!s.dictionarySettings.configured||s.dictionarySettings.accountId.isBlank()||s.ownProfileBusy)return
+        _state.update{it.copy(ownProfileBusy=true,ownProfileError=null)}
+        viewModelScope.launch{
+            try{
+                val p=profiles.mine(s.dictionarySettings)
+                if(_state.value.dictionarySettings==s.dictionarySettings)_state.update{it.copy(ownProfile=p,ownProfileBusy=false)}
+            }catch(e:CancellationException){throw e}catch(e:Exception){
+                if(_state.value.dictionarySettings==s.dictionarySettings)_state.update{it.copy(ownProfileError=e.message?:"Не удалось загрузить профиль.",ownProfileBusy=false)}
+            }
+        }
+    }
+    fun saveProfile(input:ProfileInput){
+        val s=_state.value;if(s.ownProfileBusy||s.dictionarySettings.accountId.isBlank())return
+        if(!validHandle(input.handle)||input.displayName.trim().length !in 2..40||input.bio.trim().length>180){note("Проверь ник и имя.");return}
+        _state.update{it.copy(ownProfileBusy=true,ownProfileError=null)}
+        viewModelScope.launch{
+            try{
+                val p=profiles.save(s.dictionarySettings,input)
+                if(_state.value.dictionarySettings==s.dictionarySettings){
+                    _state.update{it.copy(ownProfile=p,ownProfileBusy=false)}
+                    note("Профиль сохранён.")
+                    if(_state.value.screen==Screen.PROFILE_EDIT)back()
+                    refreshReviews()
+                }
+            }catch(e:CancellationException){throw e}catch(e:Exception){
+                if(_state.value.dictionarySettings==s.dictionarySettings){_state.update{it.copy(ownProfileBusy=false,ownProfileError=e.message?:"Не удалось сохранить профиль.")};note(e.message?:"Не удалось сохранить профиль.")}
+            }
+        }
+    }
+    fun openPublicProfile(id:String){
+        if(id.isBlank())return
+        profileJob?.cancel()
+        val config=_state.value.dictionarySettings
+        _state.update{it.copy(publicReaderId=id,publicReader=null,publicReaderBusy=true,publicReaderError=null)}
+        go(Screen.PUBLIC_PROFILE)
+        profileJob=viewModelScope.launch{
+            try{
+                val p=profiles.publicProfile(config,id)
+                if(_state.value.publicReaderId==id&&_state.value.dictionarySettings==config)_state.update{it.copy(publicReader=p,publicReaderBusy=false)}
+            }catch(e:CancellationException){throw e}catch(e:Exception){
+                if(_state.value.publicReaderId==id&&_state.value.dictionarySettings==config)_state.update{it.copy(publicReaderError=e.message?:"Не удалось загрузить профиль.",publicReaderBusy=false)}
+            }
+        }
+    }
+    fun searchReaders(query:String){
+        readerJob?.cancel()
+        val config=_state.value.dictionarySettings
+        _state.update{it.copy(readers=emptyList(),readersBusy=true,readersError=null)}
+        readerJob=viewModelScope.launch{
+            try{
+                val found=profiles.find(config,query)
+                if(_state.value.dictionarySettings==config)_state.update{it.copy(readers=found,readersBusy=false)}
+            }catch(e:CancellationException){throw e}catch(e:Exception){
+                if(_state.value.dictionarySettings==config)_state.update{it.copy(readersError=e.message?:"Не удалось загрузить читателей.",readersBusy=false)}
+            }
+        }
+    }
     fun authenticate(endpoint:String,email:String,password:String,register:Boolean){
-        if(_state.value.savingDictionarySettings||_state.value.reviewBusy)return
+        if(_state.value.savingDictionarySettings||_state.value.reviewBusy||_state.value.ownProfileBusy)return
         if(email.isBlank()||password.length<10){note("Укажи email и пароль не короче 10 символов.");return}
         _state.update{it.copy(savingDictionarySettings=true)}
         viewModelScope.launch{
             try{
                 val config=accounts.signIn(endpoint,email,password,register)
                 repo.dictionaryConfig.save(config)
-                _state.update{it.copy(dictionarySettings=config,published=emptyList())}
+                _state.update{it.copy(dictionarySettings=config,published=emptyList(),ownProfile=null,ownProfileBusy=false,ownProfileError=null,publicReader=null,publicReaderId="",publicReaderBusy=false,publicReaderError=null,readers=emptyList(),readersBusy=false,readersError=null)}
                 note(if(register)"Аккаунт создан." else "Ты вошёл в аккаунт.")
-                refreshReviews()
+                refreshReviews();loadOwnProfile()
             }catch(e:CancellationException){throw e}
             catch(e:Exception){note(e.message?:"Не удалось войти.")}
             finally{_state.update{it.copy(savingDictionarySettings=false)}}
@@ -255,13 +351,13 @@ class PolyaViewModel(private val repo:LocalRepository):ViewModel() {
     }
     fun logout(){
         val s=_state.value
-        if(s.savingDictionarySettings||s.reviewBusy)return
+        if(s.savingDictionarySettings||s.reviewBusy||s.ownProfileBusy)return
         _state.update{it.copy(savingDictionarySettings=true)}
         viewModelScope.launch{
             try{
                 if(s.dictionarySettings.accountId.isNotBlank())accounts.logout(s.dictionarySettings)
                 val cleared=DictionarySettings(endpoint=s.dictionarySettings.endpoint)
-                repo.dictionaryConfig.save(cleared);_state.update{it.copy(dictionarySettings=cleared,published=emptyList(),reviewEditingId=null)}
+                repo.dictionaryConfig.save(cleared);_state.update{it.copy(dictionarySettings=cleared,published=emptyList(),reviewEditingId=null,ownProfile=null,ownProfileBusy=false,ownProfileError=null,publicReader=null,publicReaderId="",publicReaderBusy=false,publicReaderError=null,readers=emptyList(),readersBusy=false,readersError=null)}
                 note("Ты вышел из аккаунта.")
             }catch(e:CancellationException){throw e}
             catch(e:Exception){note(e.message?:"Не удалось выйти, попробуй снова.")}
