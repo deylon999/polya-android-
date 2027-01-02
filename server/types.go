@@ -45,6 +45,7 @@ type Review struct {
 	Body        string `json:"body"`
 	Spoilers    bool   `json:"spoilers"`
 	Status      string `json:"status"`
+	Revision    int    `json:"revision"`
 	Moderation  string `json:"moderationNote,omitempty"`
 	ModeratedBy string `json:"moderatedBy,omitempty"`
 	ModeratedAt int64  `json:"moderatedAt,omitempty"`

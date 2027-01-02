@@ -102,7 +102,12 @@ func openPostgres(ctx context.Context, dsn, admin string) (*postgresStore, error
 		return nil, err
 	}
 	a, _ := newReviewStore("", admin)
-	return &postgresStore{db: db, admin: a, authSlots: make(chan struct{}, 4), attempts: make(map[string]authWindow)}, nil
+	p := &postgresStore{db: db, admin: a, authSlots: make(chan struct{}, 4), attempts: make(map[string]authWindow)}
+	if err := p.initCommunity(ctx); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return p, nil
 }
 func randomHex(n int) string { b := make([]byte, n); rand.Read(b); return hex.EncodeToString(b) }
 func hashPassword(password string, salt []byte) []byte {
@@ -277,6 +282,13 @@ func (p *postgresStore) mine(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_review")
 		return
 	}
+	// Keep a newly imported book visible to the catalog using the same ID.
+	if in.Revision == 0 {
+		if err := saveCatalogBook(r.Context(), p.db, Book{ID: in.BookID, Title: in.BookTitle, Author: in.BookAuthor, CoverAuthor: in.BookAuthor}, false); err != nil {
+			problem(w, 500, "database_error")
+			return
+		}
+	}
 	// One atomic statement enforces ownership, revision, and approved immutability.
 	var row *sql.Row
 	if in.Revision == 0 {
@@ -348,4 +360,5 @@ func (p *postgresStore) register(mux *http.ServeMux) {
 	mux.HandleFunc("/v1/profiles", p.findProfiles)
 	mux.HandleFunc("/v1/profiles/", p.publicProfile)
 	mux.HandleFunc("/v1/moderation/reviews", p.moderate)
+	p.registerCommunity(mux)
 }

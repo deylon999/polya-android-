@@ -132,7 +132,6 @@ type cached struct {
 type service struct {
 	provider            provider
 	postgres            *postgresStore
-	api                 *Server
 	tokenHash           [32]byte
 	mu                  sync.Mutex
 	cache               map[[32]byte]cached
@@ -148,6 +147,7 @@ func newService(p provider, token string) *service {
 func respond(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
@@ -263,9 +263,6 @@ func (s *service) routes(reviews ...*reviewStore) http.Handler {
 	} else if len(reviews) > 0 && reviews[0] != nil {
 		reviews[0].register(mux, s.authorized)
 	}
-	if s.api != nil {
-		s.api.registerAPI(mux)
-	}
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			problem(w, 405, "method")
@@ -302,41 +299,28 @@ func main() {
 		addr = "127.0.0.1:8080"
 	}
 	p := openAI{key, model, &http.Client{Timeout: 22 * time.Second}, "https://api.openai.com/v1/responses"}
-	dataPath := envOr("POLYA_DATA", "polya-data.json")
-	apiStore, err := NewStore(dataPath)
+	dsn := strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	if dsn == "" {
+		log.Fatal("DATABASE_URL is required; insecure JSON API is disabled")
+	}
+	connect, cancelConnect := context.WithTimeout(context.Background(), 30*time.Second)
+	pg, err := openPostgres(connect, dsn, admin)
+	cancelConnect()
 	if err != nil {
-		log.Fatal("Cannot open community store: ", err)
+		log.Fatal("Cannot open PostgreSQL: ", err)
 	}
-	apiAdmin := admin
-	if apiAdmin == "" {
-		apiAdmin = "polya-admin-dev"
-	}
-	apiServer := NewServer(apiStore, apiAdmin)
-
-	var pg *postgresStore
-	if dsn := strings.TrimSpace(os.Getenv("DATABASE_URL")); dsn == "" {
-		log.Printf("DATABASE_URL is not set; PostgreSQL accounts and profiles are disabled (JSON /v1 reviews fallback is used)")
-	} else {
-		connect, cancelConnect := context.WithTimeout(context.Background(), 15*time.Second)
-		pg, err = openPostgres(connect, dsn, admin)
-		cancelConnect()
-		if err != nil {
-			log.Fatal("Cannot open PostgreSQL: ", err)
-		}
-		defer pg.db.Close()
-	}
-	var fallback *reviewStore
-	if pg == nil {
-		fallback, err = newReviewStore(envOr("POLYA_REVIEWS_DATA", "polya-reviews.json"), admin)
-		if err != nil {
-			log.Fatal("Cannot open reviews store: ", err)
+	defer pg.db.Close()
+	migration, cancelMigration := context.WithTimeout(context.Background(), 60*time.Second)
+	for _, source := range []struct{ name, path string }{{"community", envOr("POLYA_DATA", "polya-data.json")}, {"reviews", envOr("POLYA_REVIEWS_DATA", "polya-reviews.json")}} {
+		if err = pg.archiveLegacy(migration, source.name, source.path); err != nil {
+			cancelMigration()
+			log.Fatal("Cannot archive legacy data: ", err)
 		}
 	}
+	cancelMigration()
 	svc := newService(p, token)
 	svc.postgres = pg
-	svc.api = apiServer
-	log.Printf("Community API data: %s", dataPath)
-	srv := &http.Server{Addr: addr, Handler: svc.routes(fallback), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192}
+	srv := &http.Server{Addr: addr, Handler: svc.routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 8192}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go func() {
