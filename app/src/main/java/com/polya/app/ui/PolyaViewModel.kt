@@ -173,7 +173,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
     private val dictionaryClient = DictionaryClient()
     private var lookupJob: Job? = null
     private var lookupGeneration = 0L
-    private val uploadingDrafts = mutableSetOf<String>()
+
     private var activeSessionId: String? = null
 
     init {
@@ -208,18 +208,26 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                     }
                 _state.update {
                     it.copy(
-                        local = data,
+                        local =
+                            if (settings.accountId.isNotBlank() && data.syncOwner.isBlank())
+                                data.copy(
+                                    syncOwner = reviewScope(settings),
+                                    userId = settings.accountId,
+                                    serverUrl = settings.endpoint,
+                                )
+                            else data,
                         vocabulary = saved,
                         study = study,
                         dictionarySettings = settings,
                         ready = true,
                     )
                 }
-                repo.save(data)
+                repo.save(_state.value.local)
                 loadOwnProfile()
-                if (data.serverUrl.isNotBlank() && data.userId.isNotBlank()) {
+                if (settings.accountId.isNotBlank()) {
+                    refreshReviews()
                     syncNow(manual = false)
-                }
+                } else runCatching { refreshPublicData() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -732,14 +740,29 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         )
     }
 
+    private fun communityAccount(): DictionarySettings? {
+        val state = _state.value
+        val config = state.dictionarySettings
+        if (config.accountId.isBlank() || !config.configured || state.savingDictionarySettings) {
+            note("Войди в аккаунт для работы с сообществом.")
+            return null
+        }
+        if (state.local.syncOwner != reviewScope(config)) {
+            note("Локальная библиотека привязана к другому аккаунту.")
+            return null
+        }
+        return config
+    }
+
     fun like(id: String) {
+        val config = communityAccount() ?: return
         val before = _state.value.local
         val liked = id !in before.likes
         write { it.copy(likes = toggle(it.likes, id)).withClock("like.$id") }
         val current = _state.value.local
         if (current.serverUrl.isBlank()) return
         viewModelScope.launch {
-            runCatching { PolyaApi.setLike(current.serverUrl, current.userId, id, liked) }
+            runCatching { PolyaApi.setLike(config.endpoint, config.token, id, liked) }
                 .onSuccess { result ->
                     // Ignore a stale response if the user tapped again while
                     // the request was in flight; the sync field reconciles anyway.
@@ -770,6 +793,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
     }
 
     fun toggleFollow(targetId: String) {
+        val config = communityAccount() ?: return
         val id = targetId.trim()
         val before = _state.value.local
         if (id.isEmpty() || id == before.userId) return
@@ -778,7 +802,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         val current = _state.value.local
         if (current.serverUrl.isBlank()) return
         viewModelScope.launch {
-            runCatching { PolyaApi.setFollow(current.serverUrl, current.userId, id, follow) }
+            runCatching { PolyaApi.setFollow(config.endpoint, config.token, id, follow) }
                 .onSuccess { profile ->
                     _state.update { state ->
                         val exists = state.subscriptions.any { it.id == id }
@@ -801,7 +825,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                             state.copy(online = true)
                         }
                     }
-                    runCatching { PolyaApi.feed(current.serverUrl, current.userId, "popular") }
+                    runCatching { PolyaApi.feed(config.endpoint, config.token, "popular") }
                         .onSuccess { list -> _state.update { it.copy(feed = list) } }
                 }
                 .onFailure { _state.update { it.copy(online = false) } }
@@ -809,6 +833,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
     }
 
     fun loadSubscriptions() {
+        val config = communityAccount() ?: return
         val local = _state.value.local
         if (local.serverUrl.isBlank()) {
             _state.update {
@@ -825,8 +850,8 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         _state.update { it.copy(subscriptionsLoading = true, subscriptionsError = null) }
         viewModelScope.launch {
             runCatching {
-                    val subscriptions = PolyaApi.subscriptions(local.serverUrl, local.userId)
-                    val feed = PolyaApi.feed(local.serverUrl, local.userId, "popular")
+                    val subscriptions = PolyaApi.subscriptions(config.endpoint, config.token)
+                    val feed = PolyaApi.feed(config.endpoint, config.token, "popular")
                     subscriptions to feed
                 }
                 .onSuccess { (subscriptions, feed) ->
@@ -894,7 +919,12 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         }
         _state.update { it.copy(commentsLoading = true, commentsError = null) }
         viewModelScope.launch {
-            runCatching { PolyaApi.reviewComments(local.serverUrl, reviewId) }
+            runCatching {
+                    PolyaApi.reviewComments(
+                        _state.value.dictionarySettings.endpoint.ifBlank { local.serverUrl },
+                        reviewId,
+                    )
+                }
                 .onSuccess { list ->
                     val updated = updateLocal { data ->
                         data.copy(commentCache = data.commentCache + (reviewId to list))
@@ -937,6 +967,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
     }
 
     fun sendComment(text: String) {
+        val config = communityAccount() ?: return
         val reviewId = _state.value.commentsReviewId ?: return
         val body = text.trim().take(1000)
         if (body.isEmpty() || _state.value.commentSending) return
@@ -945,8 +976,8 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
             Comment(
                 id = "pc-" + UUID.randomUUID().toString(),
                 reviewId = reviewId,
-                user = "dmitry.s",
-                initials = "ДС",
+                user = _state.value.ownProfile?.name ?: "Читатель",
+                initials = _state.value.ownProfile?.initials ?: "Ч",
                 body = body,
                 createdAt = System.currentTimeMillis(),
                 userId = local.userId,
@@ -971,12 +1002,11 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         viewModelScope.launch {
             runCatching {
                     PolyaApi.postComment(
-                        local.serverUrl,
-                        local.userId,
+                        config.endpoint,
+                        config.token,
                         reviewId,
                         pending.body,
-                        pending.user,
-                        pending.initials,
+                        pending.id,
                     )
                 }
                 .onSuccess { result ->
@@ -1062,39 +1092,23 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         jumpReading(s.chapter + delta)
     }
 
-    fun setServerUrl(url: String) {
-        write { it.copy(serverUrl = url) }
-    }
-
-    fun setAdminToken(token: String) {
-        write { it.copy(adminToken = token) }
-    }
-
-    fun setUserId(id: String) {
-        val cleaned =
-            id.trim()
-                .filter {
-                    it in 'A'..'Z' ||
-                        it in 'a'..'z' ||
-                        it in '0'..'9' ||
-                        it == '_' ||
-                        it == '.' ||
-                        it == '-'
-                }
-                .take(80)
-        write { if (it.userId == cleaned) it else it.copy(userId = cleaned) }
-    }
-
     fun rate(bookId: String, value: Int) {
+        if (
+            _state.value.myDrafts.any { it.bookId == bookId && it.status == ReviewStatus.APPROVED }
+        ) {
+            note("Оценку опубликованной рецензии изменить нельзя.")
+            return
+        }
         val clamped = value.coerceIn(0, 100)
         write { it.copy(ratings = it.ratings + (bookId to clamped)).withClock("rating.$bookId") }
         val current = _state.value.local
-        if (current.serverUrl.isBlank()) {
-            note("Оценка сохранена.")
+        val config = _state.value.dictionarySettings
+        if (config.accountId.isBlank() || current.syncOwner != reviewScope(config)) {
+            note("Оценка сохранена локально.")
             return
         }
         viewModelScope.launch {
-            runCatching { PolyaApi.rate(current.serverUrl, current.userId, bookId, clamped) }
+            runCatching { PolyaApi.rate(config.endpoint, config.token, bookId, clamped) }
                 .onSuccess {
                     _state.update { it.copy(online = true) }
                     runCatching { refreshPublicData() }
@@ -1251,7 +1265,8 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         if (
             _state.value.savingDictionarySettings ||
                 _state.value.reviewBusy ||
-                _state.value.ownProfileBusy
+                _state.value.ownProfileBusy ||
+                _state.value.syncing
         )
             return
         if (email.isBlank() || password.length < 10) {
@@ -1262,6 +1277,21 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
         viewModelScope.launch {
             try {
                 val config = accounts.signIn(endpoint, email, password, register)
+                val owner = _state.value.local.syncOwner
+                if (owner.isNotBlank() && owner != reviewScope(config)) {
+                    runCatching { accounts.logout(config) }
+                    note(
+                        "Эта локальная библиотека привязана к другому аккаунту. Войди в прежний аккаунт."
+                    )
+                    return@launch
+                }
+                write {
+                    it.copy(
+                        syncOwner = reviewScope(config),
+                        userId = config.accountId,
+                        serverUrl = config.endpoint,
+                    )
+                }
                 repo.dictionaryConfig.save(config)
                 _state.update {
                     it.copy(
@@ -1282,6 +1312,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                 note(if (register) "Аккаунт создан." else "Ты вошёл в аккаунт.")
                 refreshReviews()
                 loadOwnProfile()
+                syncNow(manual = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1294,7 +1325,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
 
     fun logout() {
         val s = _state.value
-        if (s.savingDictionarySettings || s.reviewBusy || s.ownProfileBusy) return
+        if (s.savingDictionarySettings || s.reviewBusy || s.ownProfileBusy || s.syncing) return
         _state.update { it.copy(savingDictionarySettings = true) }
         viewModelScope.launch {
             try {
@@ -1305,6 +1336,9 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                 _state.update {
                     it.copy(
                         dictionarySettings = cleared,
+                        subscriptions = emptyList(),
+                        feed = emptyList(),
+                        adminReviews = emptyList(),
                         published = emptyList(),
                         reviewEditingId = null,
                         ownProfile = null,
@@ -1386,6 +1420,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                         if (active != null) _state.update { it.copy(reviewEditingId = active.id) }
                     }
                     _state.update { it.copy(published = published) }
+                    runCatching { refreshPublicData() }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1536,108 +1571,21 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                 .withClock("draft.${draft.id}", "rating.${book.id}", time = now)
         }
         afterSubmit()
-        if (_state.value.local.serverUrl.isBlank() || _state.value.local.userId.isBlank()) {
-            note("Рецензия сохранена локально и будет отправлена при синхронизации.")
-            return
-        }
-        viewModelScope.launch {
-            val sent = runCatching { uploadOne(draft) }.isSuccess
-            if (sent) {
-                note("Рецензия отправлена на модерацию.")
-                syncNow(manual = false)
-            } else {
-                note("Рецензия сохранена локально и будет отправлена при синхронизации.")
-            }
-        }
+        note("Черновик сохранён локально. Войди в аккаунт и отправь его на модерацию.")
     }
 
-    private suspend fun uploadOne(original: ReviewDraft): Review {
-        if (!uploadingDrafts.add(original.id)) {
-            throw ApiException("Рецензия уже отправляется.")
-        }
-        try {
-            val state = _state.value.local
-            val result =
-                PolyaApi.submitReview(
-                    baseUrl = state.serverUrl,
-                    userId = state.userId,
-                    draft = original,
-                    displayName = "dmitry.s",
-                    initials = "ДС",
-                )
-            val now = System.currentTimeMillis()
-            write { data ->
-                val updatedDraft =
-                    original.copy(
-                        remoteId = result.review.id,
-                        status = ReviewStatus.fromApi(result.review.status),
-                        moderationNote = result.review.moderationNote,
-                    )
-                val exists = data.drafts.any { it.id == original.id }
-                val drafts =
-                    if (exists) data.drafts.map { if (it.id == original.id) updatedDraft else it }
-                    else listOf(updatedDraft) + data.drafts
-                data
-                    .copy(
-                        drafts = drafts,
-                        ratings = data.ratings + (original.bookId to original.rating),
-                    )
-                    .withClock("draft.${original.id}", "rating.${original.bookId}", time = now)
-            }
-            _state.update { it.copy(online = true) }
-            return result.review
-        } finally {
-            uploadingDrafts.remove(original.id)
-        }
-    }
-
-    private suspend fun uploadPendingDrafts(baseUrl: String, userId: String): Int {
+    private suspend fun uploadPendingComments(config: DictionarySettings): Int {
         var count = 0
-        val pending =
-            _state.value.local.drafts.filter {
-                it.remoteId == null && it.status == ReviewStatus.DRAFT && it.scope.isBlank()
-            }
-        for (draft in pending) {
-            if (draft.id in uploadingDrafts) continue
-            try {
-                uploadOne(draft)
-                count++
-            } catch (e: ApiException) {
-                // A lost connection makes the remaining requests pointless.
-                if (e.statusCode == null) break
-            } catch (_: Exception) {}
-        }
-        return count
-    }
-
-    private suspend fun uploadRatings(baseUrl: String, userId: String): Int {
-        var count = 0
-        for ((bookId, value) in _state.value.local.ratings.toList()) {
-            try {
-                PolyaApi.rate(baseUrl, userId, bookId, value)
-                count++
-            } catch (e: ApiException) {
-                // Connection failure aborts the remaining uploads; HTTP errors
-                // (for example a local-only book) are skipped.
-                if (e.statusCode == null) break
-            } catch (_: Exception) {}
-        }
-        return count
-    }
-
-    private suspend fun uploadPendingComments(baseUrl: String, userId: String): Int {
-        var count = 0
-        val pending = _state.value.local.pendingComments.toList()
+        val pending = _state.value.local.pendingComments.filter { it.userId == config.accountId }
         for (comment in pending) {
             try {
                 val result =
                     PolyaApi.postComment(
-                        baseUrl,
-                        userId,
+                        config.endpoint,
+                        config.token,
                         comment.reviewId,
                         comment.body,
-                        comment.user,
-                        comment.initials,
+                        comment.id,
                     )
                 val updated = updateLocal { data ->
                     val cache =
@@ -1668,7 +1616,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                 count++
             } catch (e: ApiException) {
                 if (e.statusCode == null) break
-                if (e.statusCode in 400..499) {
+                if (e.statusCode == 404) {
                     // The review is gone or no longer public; drop an undeliverable pending
                     // comment.
                     val updated = updateLocal { data ->
@@ -1694,53 +1642,67 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
 
     fun syncNow(manual: Boolean = true) {
         if (_state.value.syncing || !_state.value.ready) return
-        if (_state.value.local.userId.isBlank()) {
-            if (manual) note("Укажите ID пользователя в профиле.")
+        val state = _state.value
+        val config = state.dictionarySettings
+        if (config.accountId.isBlank() || !config.configured) {
+            if (manual) note("Войди в аккаунт для синхронизации.")
+            viewModelScope.launch { runCatching { refreshPublicData() } }
+            return
+        }
+        if (state.local.syncOwner != reviewScope(config)) {
+            if (manual) note("Локальная библиотека привязана к другому аккаунту.")
             return
         }
         _state.update { it.copy(syncing = true) }
         viewModelScope.launch {
             try {
-                val initial = _state.value.local
-                uploadPendingDrafts(initial.serverUrl, initial.userId)
-                uploadPendingComments(initial.serverUrl, initial.userId)
-                uploadRatings(initial.serverUrl, initial.userId)
+                uploadPendingComments(config)
                 val current = _state.value.local
                 val response =
                     PolyaApi.sync(
-                        baseUrl = current.serverUrl,
-                        userId = current.userId,
+                        baseUrl = config.endpoint,
+                        sessionToken = config.token,
                         deviceId = current.deviceId,
-                        fields = current.toSyncFields(),
+                        fields = current.toSyncFields().filterKeys { !it.startsWith("draft.") },
                     )
-                val merged = current.applySyncFields(response.fields)
+                if (
+                    _state.value.dictionarySettings != config || response.userId != config.accountId
+                )
+                    return@launch
+                val latest = _state.value.local
+                val merged = latest.applySyncFields(response.fields)
                 applyRemoteSnapshot(merged, synced = false)
                 runCatching { refreshPublicData() }
-                // The sync endpoint itself succeeded, so the user is online
-                // even when a secondary catalog refresh failed.
-                _state.update { it.copy(syncing = false, online = true) }
+                _state.update { it.copy(online = true) }
                 if (manual) note("Синхронизация завершена.")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _state.update { it.copy(syncing = false, online = false) }
+                _state.update { it.copy(online = false) }
                 if (manual) note(e.message ?: "Не удалось синхронизировать данные.")
+            } finally {
+                _state.update { it.copy(syncing = false) }
             }
         }
     }
 
     private suspend fun refreshPublicData() {
+        val config = _state.value.dictionarySettings
         val current = _state.value.local
-        val remoteCatalog = PolyaApi.catalog(current.serverUrl)
+        val endpoint = config.endpoint.ifBlank { current.serverUrl }
+        val remoteCatalog = PolyaApi.catalog(endpoint)
         val remoteReviews =
-            PolyaApi.reviews(current.serverUrl, sort = "popular", userId = current.userId)
-        val ownReviews =
-            runCatching { PolyaApi.myReviews(current.serverUrl, current.userId) }
-                .getOrDefault(emptyList())
+            PolyaApi.reviews(
+                endpoint,
+                sort = "popular",
+                sessionToken = config.token.takeIf { config.accountId.isNotBlank() },
+            )
+        if (_state.value.dictionarySettings != config) return
         applyRemoteSnapshot(
             _state.value.local,
             remoteBooks = remoteCatalog,
             remoteReviews = remoteReviews,
             synced = true,
-            ownReviews = ownReviews,
         )
     }
 
@@ -1815,21 +1777,21 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
     }
 
     fun loadAdminReviews(status: String = _state.value.adminFilter) {
-        val current = _state.value.local
-        if (current.adminToken.isBlank()) {
+        val config = _state.value.dictionarySettings
+        if (config.accountId.isBlank()) {
             _state.update {
                 it.copy(
                     adminFilter = status,
                     adminLoading = false,
                     adminReviews = emptyList(),
-                    adminError = "Укажите токен администратора в профиле.",
+                    adminError = "Войди в аккаунт модератора.",
                 )
             }
             return
         }
         _state.update { it.copy(adminFilter = status, adminLoading = true, adminError = null) }
         viewModelScope.launch {
-            runCatching { PolyaApi.adminReviews(current.serverUrl, current.adminToken, status) }
+            runCatching { PolyaApi.adminReviews(config.endpoint, config.token, status) }
                 .onSuccess { reviews ->
                     _state.update {
                         it.copy(
@@ -1842,8 +1804,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                 }
                 .onFailure { e ->
                     val message =
-                        if ((e as? ApiException)?.statusCode == 401)
-                            "Неверный токен администратора."
+                        if ((e as? ApiException)?.statusCode == 401) "Требуется аккаунт модератора."
                         else (e.message ?: "Не удалось загрузить очередь модерации.")
                     _state.update { it.copy(adminLoading = false, adminError = message) }
                 }
@@ -1855,14 +1816,21 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
     }
 
     fun moderateReview(reviewId: String, approve: Boolean, reason: String = "") {
-        val current = _state.value.local
+        val config = communityAccount() ?: return
+        val revision =
+            _state.value.adminReviews.firstOrNull { it.id == reviewId }?.revision ?: return
+        if (!approve && reason.isBlank()) {
+            note("Укажи причину отклонения.")
+            return
+        }
         viewModelScope.launch {
             runCatching {
                     PolyaApi.moderate(
-                        current.serverUrl,
-                        current.adminToken,
+                        config.endpoint,
+                        config.token,
                         reviewId,
                         approve,
+                        revision,
                         reason,
                     )
                 }
@@ -1877,8 +1845,7 @@ class PolyaViewModel(private val repo: LocalRepository) : ViewModel() {
                 }
                 .onFailure { e ->
                     val message =
-                        if ((e as? ApiException)?.statusCode == 401)
-                            "Неверный токен администратора."
+                        if ((e as? ApiException)?.statusCode == 401) "Требуется аккаунт модератора."
                         else (e.message ?: "Не удалось выполнить действие.")
                     _state.update { it.copy(adminError = message) }
                     note(message)

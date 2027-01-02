@@ -52,6 +52,7 @@ data class Review(
     // Filled by the server for the requesting user; null means the state is
     // not known (offline demo data) and the local toggle adds one.
     val likedByMe: Boolean? = null,
+    val revision: Int = 0,
 )
 
 @Immutable

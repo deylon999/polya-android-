@@ -33,14 +33,8 @@ fun AdminPanel(s: AppState, vm: PolyaViewModel) {
     Column(Modifier.fillMaxSize()) {
         Header("Модерация", vm::back)
         Column(Modifier.padding(horizontal = 24.dp)) {
-            if (s.local.adminToken.isBlank()) {
-                T(
-                    "Укажите токен администратора в профиле, чтобы открыть очередь модерации.",
-                    13,
-                    false,
-                    P.Muted,
-                    lineHeight = 19,
-                )
+            if (s.dictionarySettings.accountId.isBlank()) {
+                T("Войди в аккаунт с правами модератора.", 13, false, P.Muted, lineHeight = 19)
                 SpacerH(10)
             }
             Tabs(
@@ -58,12 +52,12 @@ fun AdminPanel(s: AppState, vm: PolyaViewModel) {
                 gap = 12,
             )
             SpacerH(10)
-            if (s.adminFilter == ReviewPending && s.local.adminToken.isNotBlank()) {
+            if (s.adminFilter == ReviewPending && s.dictionarySettings.accountId.isNotBlank()) {
                 InputField(
                     rejectReason,
                     { rejectReason = it },
-                    "Причина отклонения (необязательно)",
-                    maxLength = 500,
+                    "Причина отклонения",
+                    maxLength = 300,
                 )
                 SpacerH(8)
             }

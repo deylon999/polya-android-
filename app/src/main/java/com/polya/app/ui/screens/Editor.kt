@@ -414,37 +414,17 @@ fun Profile(s: AppState, vm: PolyaViewModel) {
                 lineHeight = 19,
             )
             SpacerH(14)
-            T("Адрес API", 13, true, lineHeight = 19)
+            T("Сервер и аккаунт", 13, true)
             SpacerH(6)
-            InputField(
-                s.local.serverUrl,
-                { vm.setServerUrl(it) },
-                "http://10.0.2.2:8080",
-                maxLength = 300,
-            )
-            SpacerH(12)
-            T("Токен администратора", 13, true, lineHeight = 19)
-            SpacerH(6)
-            InputField(
-                s.local.adminToken,
-                { vm.setAdminToken(it) },
-                "Нужен только для модерации",
-                maxLength = 200,
-            )
-            SpacerH(12)
-            T("ID пользователя", 13, true, lineHeight = 19)
-            SpacerH(6)
-            InputField(s.local.userId, { vm.setUserId(it) }, "user-…", maxLength = 80)
-            SpacerH(6)
+            T(s.dictionarySettings.endpoint.ifBlank { "Подключи аккаунт" }, 13, false, P.Muted)
+            SpacerH(8)
             T(
-                "Одинаковый ID на двух устройствах включает общую синхронизацию библиотеки, прогресса и оценок.",
-                11,
+                "Синхронизация использует вход по email. ID и права модератора назначаются сервером.",
+                12,
                 false,
                 P.Muted,
-                lineHeight = 16,
+                lineHeight = 18,
             )
-            SpacerH(8)
-            T("ID устройства: ${s.local.deviceId.take(8)}…", 11, false, P.Muted, lineHeight = 16)
             SpacerH(24)
         }
     }

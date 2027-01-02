@@ -59,7 +59,7 @@ data class LocalData(
     val deviceId: String = "",
     val userId: String = "",
     val serverUrl: String = "http://10.0.2.2:8080",
-    val adminToken: String = "",
+    val syncOwner: String = "",
     val remoteBooks: List<Book> = emptyList(),
     val remoteReviews: List<Review> = emptyList(),
     val syncedAt: Long = 0L,
@@ -304,7 +304,7 @@ class LocalRepository(context: Context) {
                     deviceId = deviceId,
                     userId = userId,
                     serverUrl = j.optString("serverUrl").ifBlank { d.serverUrl },
-                    adminToken = j.optString("adminToken"),
+                    syncOwner = j.optString("syncOwner"),
                     remoteBooks = remoteBooks,
                     remoteReviews = remoteReviews,
                     syncedAt = j.optLong("syncedAt", 0L),
@@ -448,7 +448,7 @@ class LocalRepository(context: Context) {
                 .put("deviceId", data.deviceId)
                 .put("userId", data.userId)
                 .put("serverUrl", data.serverUrl)
-                .put("adminToken", data.adminToken)
+                .put("syncOwner", data.syncOwner)
                 .put("remoteBooks", remoteBooks)
                 .put("remoteReviews", remoteReviews)
                 .put("syncedAt", data.syncedAt)

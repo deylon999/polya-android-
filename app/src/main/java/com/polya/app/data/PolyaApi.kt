@@ -18,8 +18,6 @@ data class RatingSummary(
     val userValue: Int?,
 )
 
-data class SubmitReviewResult(val review: Review, val rating: RatingSummary?)
-
 data class SyncResponse(val userId: String, val revision: Long, val fields: Map<String, SyncField>)
 
 data class LikeResult(val reviewId: String, val likes: Int, val liked: Boolean)
@@ -48,7 +46,7 @@ object PolyaApi {
         baseUrl: String,
         sort: String = "popular",
         bookId: String? = null,
-        userId: String? = null,
+        sessionToken: String? = null,
     ): List<Review> =
         withContext(Dispatchers.IO) {
             val query = buildString {
@@ -56,21 +54,21 @@ object PolyaApi {
                 if (!bookId.isNullOrBlank())
                     append("&bookId=").append(URLEncoder.encode(bookId, "UTF-8"))
             }
-            val json = request(baseUrl, "GET", query, userId = userId)
+            val json = request(baseUrl, "GET", query, sessionToken = sessionToken)
             val items = json.optJSONArray("items") ?: JSONArray()
             List(items.length()) { i -> reviewFromJson(items.getJSONObject(i)) }
         }
 
-    suspend fun myReviews(baseUrl: String, userId: String): List<Review> =
+    suspend fun myReviews(baseUrl: String, sessionToken: String): List<Review> =
         withContext(Dispatchers.IO) {
-            val json = request(baseUrl, "GET", "/api/reviews/mine", userId = userId)
+            val json = request(baseUrl, "GET", "/api/reviews/mine", sessionToken = sessionToken)
             val items = json.optJSONArray("items") ?: JSONArray()
             List(items.length()) { i -> reviewFromJson(items.getJSONObject(i)) }
         }
 
     suspend fun setLike(
         baseUrl: String,
-        userId: String,
+        sessionToken: String,
         reviewId: String,
         liked: Boolean,
     ): LikeResult =
@@ -82,7 +80,7 @@ object PolyaApi {
                     "POST",
                     "/api/reviews/${enc(reviewId)}/like",
                     body,
-                    userId = userId,
+                    sessionToken = sessionToken,
                 )
             LikeResult(
                 reviewId = json.optString("reviewId", reviewId),
@@ -100,25 +98,20 @@ object PolyaApi {
 
     suspend fun postComment(
         baseUrl: String,
-        userId: String,
+        sessionToken: String,
         reviewId: String,
         bodyText: String,
-        displayName: String,
-        initials: String,
+        clientId: String,
     ): CommentResult =
         withContext(Dispatchers.IO) {
-            val body =
-                JSONObject()
-                    .put("user", displayName)
-                    .put("initials", initials)
-                    .put("body", bodyText)
+            val body = JSONObject().put("clientId", clientId).put("body", bodyText)
             val json =
                 request(
                     baseUrl,
                     "POST",
                     "/api/reviews/${enc(reviewId)}/comments",
                     body,
-                    userId = userId,
+                    sessionToken = sessionToken,
                 )
             CommentResult(
                 comment = commentFromJson(json.getJSONObject("comment")),
@@ -126,21 +119,21 @@ object PolyaApi {
             )
         }
 
-    suspend fun userProfile(baseUrl: String, viewerId: String, targetId: String): UserProfile =
+    suspend fun userProfile(baseUrl: String, sessionToken: String, targetId: String): UserProfile =
         withContext(Dispatchers.IO) {
             val json =
                 request(
                     baseUrl,
                     "GET",
                     "/api/users/${enc(targetId)}",
-                    userId = viewerId.takeIf { it.isNotBlank() },
+                    sessionToken = sessionToken.takeIf { it.isNotBlank() },
                 )
             userProfileFromJson(json)
         }
 
     suspend fun setFollow(
         baseUrl: String,
-        userId: String,
+        sessionToken: String,
         targetId: String,
         follow: Boolean,
     ): UserProfile =
@@ -152,65 +145,50 @@ object PolyaApi {
                     "POST",
                     "/api/users/${enc(targetId)}/follow",
                     body,
-                    userId = userId,
+                    sessionToken = sessionToken,
                 )
             userProfileFromJson(json)
         }
 
-    suspend fun subscriptions(baseUrl: String, userId: String): List<UserProfile> =
+    suspend fun subscriptions(baseUrl: String, sessionToken: String): List<UserProfile> =
         withContext(Dispatchers.IO) {
-            val json = request(baseUrl, "GET", "/api/subscriptions", userId = userId)
+            val json = request(baseUrl, "GET", "/api/subscriptions", sessionToken = sessionToken)
             val items = json.optJSONArray("items") ?: JSONArray()
             List(items.length()) { i -> userProfileFromJson(items.getJSONObject(i)) }
         }
 
-    suspend fun feed(baseUrl: String, userId: String, sort: String = "popular"): List<Review> =
+    suspend fun feed(
+        baseUrl: String,
+        sessionToken: String,
+        sort: String = "popular",
+    ): List<Review> =
         withContext(Dispatchers.IO) {
             val json =
                 request(
                     baseUrl,
                     "GET",
                     "/api/feed?sort=${URLEncoder.encode(sort, "UTF-8")}",
-                    userId = userId,
+                    sessionToken = sessionToken,
                 )
             val items = json.optJSONArray("items") ?: JSONArray()
             List(items.length()) { i -> reviewFromJson(items.getJSONObject(i)) }
         }
 
-    suspend fun rate(baseUrl: String, userId: String, bookId: String, value: Int): RatingSummary =
+    suspend fun rate(
+        baseUrl: String,
+        sessionToken: String,
+        bookId: String,
+        value: Int,
+    ): RatingSummary =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("bookId", bookId).put("value", value.coerceIn(0, 100))
-            val json = request(baseUrl, "POST", "/api/ratings", body, userId = userId)
+            val json = request(baseUrl, "POST", "/api/ratings", body, sessionToken = sessionToken)
             ratingSummaryFromJson(json)
-        }
-
-    suspend fun submitReview(
-        baseUrl: String,
-        userId: String,
-        draft: ReviewDraft,
-        displayName: String,
-        initials: String,
-    ): SubmitReviewResult =
-        withContext(Dispatchers.IO) {
-            val body =
-                JSONObject()
-                    .put("bookId", draft.bookId)
-                    .put("user", displayName)
-                    .put("initials", initials)
-                    .put("rating", draft.rating.coerceIn(0, 100))
-                    .put("title", draft.title)
-                    .put("body", draft.body)
-                    .put("spoilers", draft.spoilers)
-            val json = request(baseUrl, "POST", "/api/reviews", body, userId = userId)
-            SubmitReviewResult(
-                review = reviewFromJson(json.getJSONObject("review")),
-                rating = json.optJSONObject("rating")?.let { ratingSummaryFromJson(it) },
-            )
         }
 
     suspend fun sync(
         baseUrl: String,
-        userId: String,
+        sessionToken: String,
         deviceId: String,
         fields: Map<String, SyncField>,
     ): SyncResponse =
@@ -222,7 +200,7 @@ object PolyaApi {
                 jsonFields.put(key, obj)
             }
             val body = JSONObject().put("deviceId", deviceId).put("fields", jsonFields)
-            val json = request(baseUrl, "POST", "/api/sync", body, userId = userId)
+            val json = request(baseUrl, "POST", "/api/sync", body, sessionToken = sessionToken)
             val responseFields = json.optJSONObject("fields") ?: JSONObject()
             val parsed = mutableMapOf<String, SyncField>()
             responseFields.keys().forEach { key ->
@@ -239,7 +217,7 @@ object PolyaApi {
 
     suspend fun adminReviews(
         baseUrl: String,
-        adminToken: String,
+        sessionToken: String,
         status: String = "pending",
     ): List<Review> =
         withContext(Dispatchers.IO) {
@@ -248,7 +226,7 @@ object PolyaApi {
                     baseUrl,
                     "GET",
                     "/api/admin/reviews?status=$status",
-                    adminToken = adminToken,
+                    sessionToken = sessionToken,
                 )
             val items = json.optJSONArray("items") ?: JSONArray()
             List(items.length()) { i -> reviewFromJson(items.getJSONObject(i)) }
@@ -256,16 +234,17 @@ object PolyaApi {
 
     suspend fun moderate(
         baseUrl: String,
-        adminToken: String,
+        sessionToken: String,
         reviewId: String,
         approve: Boolean,
+        revision: Int,
         reason: String = "",
     ): Review =
         withContext(Dispatchers.IO) {
             val action = if (approve) "approve" else "reject"
-            val body = if (reason.isBlank()) null else JSONObject().put("reason", reason)
+            val body = JSONObject().put("reason", reason).put("revision", revision)
             val path = "/api/admin/reviews/${URLEncoder.encode(reviewId, "UTF-8")}/$action"
-            val json = request(baseUrl, "POST", path, body, adminToken = adminToken)
+            val json = request(baseUrl, "POST", path, body, sessionToken = sessionToken)
             reviewFromJson(json.getJSONObject("review"))
         }
 
@@ -274,21 +253,19 @@ object PolyaApi {
         method: String,
         path: String,
         body: JSONObject? = null,
-        userId: String? = null,
-        adminToken: String? = null,
+        sessionToken: String? = null,
     ): JSONObject {
-        val normalizedBase = baseUrl.trim().trimEnd('/')
-        if (!normalizedBase.startsWith("http://") && !normalizedBase.startsWith("https://")) {
-            throw ApiException("Укажите адрес сервера, начинающийся с http:// или https://")
-        }
+        val normalizedBase =
+            validateEndpoint(baseUrl) ?: throw ApiException("Укажите HTTPS-адрес сервера.")
         val connection =
             (URL(normalizedBase + path).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
                 requestMethod = method
                 connectTimeout = CONNECT_TIMEOUT_MS
                 readTimeout = READ_TIMEOUT_MS
                 setRequestProperty("Accept", "application/json")
-                if (!userId.isNullOrBlank()) setRequestProperty("X-User-Id", userId)
-                if (!adminToken.isNullOrBlank()) setRequestProperty("X-Admin-Token", adminToken)
+                if (!sessionToken.isNullOrBlank())
+                    setRequestProperty("Authorization", "Bearer $sessionToken")
                 if (body != null) {
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -302,7 +279,19 @@ object PolyaApi {
             }
             val code = connection.responseCode
             val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            val text =
+                stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                    val buffer = CharArray(8192)
+                    val result = StringBuilder()
+                    while (true) {
+                        val n = reader.read(buffer)
+                        if (n < 0) break
+                        if (result.length + n > 16 * 1024 * 1024)
+                            throw ApiException("Ответ сервера слишком большой.")
+                        result.append(buffer, 0, n)
+                    }
+                    result.toString()
+                } ?: ""
             if (code !in 200..299) {
                 val message =
                     runCatching { JSONObject(text).optString("error") }
@@ -441,6 +430,7 @@ fun reviewFromJson(json: JSONObject): Review {
         createdAt = createdAt,
         userId = json.optString("userId"),
         likedByMe = likedByMe,
+        revision = json.optInt("revision"),
     )
 }
 
@@ -459,6 +449,7 @@ fun reviewToJson(review: Review): JSONObject =
         .put("likes", review.likes)
         .put("comments", review.comments)
         .put("status", review.status)
+        .put("revision", review.revision)
         .put("spoilers", review.spoilers)
         .put("moderationNote", review.moderationNote)
         .put("createdAt", review.createdAt)
