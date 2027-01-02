@@ -36,6 +36,15 @@ CREATE TABLE IF NOT EXISTS polya_reviews (
  UNIQUE(user_id,book_id)
 );
 CREATE INDEX IF NOT EXISTS polya_reviews_status ON polya_reviews(status,updated DESC);
+CREATE TABLE IF NOT EXISTS polya_profiles(
+ user_id text PRIMARY KEY REFERENCES polya_users(id) ON DELETE CASCADE,
+ handle text UNIQUE NOT NULL CHECK(handle ~ '^[a-z0-9_]{3,24}$'),
+ display_name text NOT NULL CHECK(char_length(display_name) BETWEEN 2 AND 40),
+ bio text NOT NULL DEFAULT '' CHECK(char_length(bio)<=180),
+ is_public boolean NOT NULL DEFAULT false
+);
+CREATE INDEX IF NOT EXISTS polya_profiles_public_handle ON polya_profiles(handle) WHERE is_public;
+CREATE INDEX IF NOT EXISTS polya_reviews_user_approved ON polya_reviews(user_id,updated DESC) WHERE status='approved';
 `
 type authWindow struct{ minute int64; count int }
 type postgresStore struct { db *sql.DB; admin *reviewStore; authSlots chan struct{}; mu sync.Mutex; attempts map[string]authWindow }
@@ -160,6 +169,9 @@ func(p *postgresStore) register(mux *http.ServeMux){
  mux.HandleFunc("/v1/auth/login",func(w http.ResponseWriter,r *http.Request){p.auth(w,r,false)})
  mux.HandleFunc("/v1/auth/logout",p.logout)
  mux.HandleFunc("/v1/reviews/mine",p.mine)
- mux.HandleFunc("/v1/reviews/published",func(w http.ResponseWriter,r *http.Request){if r.Method!=http.MethodGet{problem(w,405,"method");return};p.list(w,r,"status='approved'")})
+ mux.HandleFunc("/v1/reviews/published",p.publishedReviews)
+ mux.HandleFunc("/v1/profiles/me",p.myProfile)
+ mux.HandleFunc("/v1/profiles",p.findProfiles)
+ mux.HandleFunc("/v1/profiles/",p.publicProfile)
  mux.HandleFunc("/v1/moderation/reviews",p.moderate)
 }

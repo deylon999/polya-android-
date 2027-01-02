@@ -31,6 +31,9 @@ type reviewRecord struct {
  Revision int `json:"revision"`
  Updated int64 `json:"updated"`
  Reason string `json:"reason,omitempty"`
+ AuthorID string `json:"author_id,omitempty"`
+ AuthorName string `json:"author_name,omitempty"`
+ AuthorHandle string `json:"author_handle,omitempty"`
 }
 type reviewInput struct{
  ID string `json:"id"`

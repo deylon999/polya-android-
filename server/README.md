@@ -42,3 +42,10 @@ For rejection use decision `rejected` and a reason. No moderator web dashboard y
 `go test -race ./...`; set `TEST_DATABASE_URL` to a separate disposable database to run real integration tests. GitHub Actions starts a PostgreSQL service. Do not use a production database for tests.
 
 Before public launch: verified email and password reset, account deletion, moderation dashboard, rate limits at the reverse proxy, session cleanup, database migrations, monitoring, backups and load/security testing. No hosted instance is included.
+
+## Reader profiles (0.5.0)
+
+- `GET /v1/profiles/me`, `PUT /v1/profiles/me` require the reader's session. PUT accepts `handle`, `display_name`, `bio`, `public`. Handle is globally unique (lowercase Latin, digits, underscores; 3–24 chars).
+- `GET /v1/profiles?q=<name-or-handle>` returns up to 30 opted-in profiles; `GET /v1/profiles/<id>` returns an opted-in profile, aggregate published-review statistics and up to 100 approved reviews. Private profiles return 404.
+- Published reviews expose author identity only while the author has opted in. Account email, reading history, dictionary and unpublished reviews are never returned from these endpoints.
+- The schema adds `polya_profiles` idempotently. Restart/rebuild backend to apply it. Profile names and bios are not yet moderated; add reporting and moderation before a public launch.
